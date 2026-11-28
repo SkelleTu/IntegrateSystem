@@ -69,6 +69,7 @@ const Backup = lazy(() => import("./pages/Backup"));
 const SetupEnterprise = lazy(() => import("./pages/SetupEnterprise"));
 const MarketingHub = lazy(() => import("./pages/MarketingHub"));
 const RendaVariavel = lazy(() => import("./pages/RendaVariavel"));
+import DatabaseManager from "@/pages/DatabaseManager";
 
 function RouteLoading() {
   return (
