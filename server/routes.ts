@@ -190,7 +190,7 @@ async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> 
 }
 
 import { eq, desc, asc, and, isNull, gte, lte, or } from "drizzle-orm";
-import { db, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational } from "./db";
+import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational } from "./db";
 import { insertFiscalSettingsSchema } from "../shared/schema";
 import {
   tickets, users, fiscalSettings,
@@ -603,12 +603,44 @@ export async function registerRoutes(
         });
       }
     }
-    const isTurso = !!process.env.TURSO_DATABASE_URL;
-    return res.json({
-      status: "online",
-      provider: isTurso ? "turso" : "sqlite-local",
-      message: isTurso ? "Conectado ao Turso (Cloud DB)" : "Conectado ao SQLite Local",
-      latency: 15,
+    // Report the database actually selected by the query layer, never infer it
+    // from environment variables: a configured remote may already have failed over.
+    const databases = getAllDatabases();
+    const isTursoActive = Boolean(
+      tursoClient && databases.length > 1 && databases[0] !== dbLocal
+    );
+    if (isTursoActive) {
+      try {
+        const startedAt = Date.now();
+        await tursoClient.execute("SELECT 1");
+        return res.json({
+          status: "online",
+          provider: "turso",
+          message: "Conectado ao Turso (Cloud DB)",
+          latency: Date.now() - startedAt,
+          lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
+          timestamp: Date.now(),
+        });
+      } catch (error: any) {
+        console.error("[DB] Turso health check failed:", error?.message || error);
+        return res.status(503).json({
+          status: "degraded",
+          provider: "turso",
+          message: "Banco de dados remoto indisponível",
+          timestamp: Date.now(),
+        });
+      }
+    }
+    const localOnly = databases.length === 1 && databases[0] === dbLocal;
+    const production = process.env.NODE_ENV === "production";
+    return res.status(production && localOnly ? 503 : 200).json({
+      status: production && localOnly ? "degraded" : "online",
+      provider: "sqlite-local",
+      durable: false,
+      message: production && localOnly
+        ? "Banco local temporário ativo; persistência remota indisponível"
+        : "Conectado ao SQLite Local",
+      latency: 0,
       lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
       timestamp: Date.now(),
     });
