@@ -25,7 +25,7 @@ import { registerMcpCompatibilityController, runMcpCompatibilityCheck } from "./
 import { getRuntimeObservability } from "./runtime-observability";
 import { registerCreditInternalRoutes, ensureCreditInternalSchema } from "./credit-internal";
 import { getDatabaseBackupStatus, getDatabaseBackupConfig } from "./databaseManager";
-import { supabaseReplicaConfigured, verifySupabaseReplica, hydrateSqliteFromSupabaseReplica, publishSqliteSnapshot } from "./supabaseReplica";
+import { startReplicaSyncScheduler, getReplicaSyncStatus } from "./replicaSync";
 
 const app = express();
 export const httpServer = createServer(app);
@@ -235,29 +235,11 @@ export async function initApp() {
     const { setupDatabase } = await import("./db");
     await setupDatabase();
 
-    if (supabaseReplicaConfigured()) {
-      try {
-        const health = await verifySupabaseReplica();
-        if (health.ok) {
-          // Never hydrate the primary SQLite database from a third-party replica.
-          // The Google Drive SQLite file is the recovery authority; online providers receive snapshots only.
-          const published = await publishSqliteSnapshot();
-          runtimeEvent("database-replica", "Supabase disponível como réplica de contingência; SQLite/Google Drive permanece principal", {
-            phase: "initialization",
-            latencyMs: health.latencyMs,
-            publishedTables: published.tables,
-            publishedRows: published.rows,
-          });
-          setInterval(() => {
-            void publishSqliteSnapshot().catch((error: any) => {
-              runtimeError(error, "Falha ao publicar réplica SQLite no Supabase");
-            });
-          }, Number(process.env.SUPABASE_REPLICA_INTERVAL_MS || 30000)).unref?.();
-        }
-      } catch (error: any) {
-        console.warn("[DB REPLICA] Supabase indisponível; operação segue com SQLite/Neon.", error?.message || String(error));
-      }
-    }
+    startReplicaSyncScheduler();
+    runtimeEvent("database-replica", "Fila persistente de contingência iniciada; SQLite/Google Drive permanece principal", {
+      phase: "initialization",
+      intervalMs: Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 30000),
+    });
 
     // One-time-by-absence master provisioning. The password is supplied only as
     // a Render secret; it is scrypt-hashed and never logged or returned by an API.
@@ -396,7 +378,7 @@ export async function initApp() {
     });
 
     app.get("/api/google-drive/status", async (_req: Request, res: Response) => {
-      res.json(await getGoogleDriveBackupStatusDetailed());
+      res.json({ ...(await getGoogleDriveBackupStatusDetailed()), replicas: getReplicaSyncStatus() });
     });
 
     app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
