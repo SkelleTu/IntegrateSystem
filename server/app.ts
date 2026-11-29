@@ -24,7 +24,7 @@ import { registerAuraDirectMcp } from "./direct-mcp";
 import { registerMcpCompatibilityController, runMcpCompatibilityCheck } from "./mcp-compatibility-controller";
 import { getRuntimeObservability } from "./runtime-observability";
 import { registerCreditInternalRoutes, ensureCreditInternalSchema } from "./credit-internal";
-import { getDatabaseBackupStatus, getDatabaseBackupConfig, startDatabaseBackupScheduler, triggerDatabaseBackup } from "./databaseManager";
+import { getDatabaseBackupStatus, getDatabaseBackupConfig, triggerDatabaseBackup } from "./databaseManager";
 import { supabaseReplicaConfigured, verifySupabaseReplica, hydrateSqliteFromSupabaseReplica, publishSqliteSnapshot } from "./supabaseReplica";
 
 const app = express();
@@ -336,7 +336,6 @@ export async function initApp() {
     });
 
     startGoogleDriveBackupScheduler();
-    startDatabaseBackupScheduler();
 
     runtimeEvent("backup-scheduler-ready", "Agendador de backup inicializado", {
       phase: "initialization",
