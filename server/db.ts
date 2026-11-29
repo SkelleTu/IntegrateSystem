@@ -48,7 +48,7 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   if (!listResponse.ok) throw new Error("[DB FATAL] Listagem do Google Drive falhou (HTTP " + listResponse.status + ").");
   const files = (((await listResponse.json()) as any).files || []) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>;
   const validFiles = files.filter(file =>
-    file.name === "sqlite-backup.db" || /^sqlite-\\d{4}-\\d{2}-\\d{2}\\.db$/.test(file.name)
+    file.name === "sqlite-backup.db" || /^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(file.name)
   );
   const canonical = validFiles.find(file => file.name === "sqlite-backup.db");
   const latestDaily = validFiles.filter(file => file.name !== "sqlite-backup.db")
@@ -61,7 +61,7 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   );
   if (!download.ok) throw new Error("[DB FATAL] Download do SQLite no Google Drive falhou (HTTP " + download.status + ").");
   const bytes = Buffer.from(await download.arrayBuffer());
-  if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+  if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
     throw new Error("[DB FATAL] O arquivo selecionado no Google Drive não é um SQLite válido.");
   }
   console.log("[DB RESTORE] SQLite canônico carregado diretamente do Google Drive em memória:", selected.name, bytes.byteLength, "bytes.");
