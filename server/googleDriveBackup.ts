@@ -20,6 +20,9 @@ let running = false;
 let lastSuccessfulBackupAt: number | null = null;
 let lastAttemptAt: number | null = null;
 let lastErrorMessage: string | null = null;
+let lastDriveFileId: string | null = null;
+let lastDriveFileModifiedTime: string | null = null;
+let lastDriveFileSize: string | null = null;
 let driveWasUnavailable = false;
 
 export type GoogleDriveBackupStatus = {
@@ -28,6 +31,9 @@ export type GoogleDriveBackupStatus = {
   folderConfigured: boolean;
   lastSuccessfulBackupAt: number | null;
   lastErrorMessage: string | null;
+  lastDriveFileId: string | null;
+  lastDriveFileModifiedTime: string | null;
+  lastDriveFileSize: string | null;
 };
 
 function configured() {
@@ -143,6 +149,9 @@ export function getGoogleDriveBackupStatus(): GoogleDriveBackupStatus {
     folderConfigured: Boolean(driveConfig.folderId),
     lastSuccessfulBackupAt,
     lastErrorMessage,
+    lastDriveFileId,
+    lastDriveFileModifiedTime,
+    lastDriveFileSize,
   };
 }
 
@@ -163,6 +172,16 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     if (!uploaded?.id || Number(uploaded.size || exported.byteLength) <= 0) {
       throw new Error("Google Drive não confirmou o arquivo SQLite.");
     }
+
+    const metadata = await driveRequest(
+      `/files/${encodeURIComponent(uploaded.id)}?fields=id,name,size,modifiedTime,parents`,
+      {},
+      token,
+    );
+    const meta: any = await metadata.json();
+    lastDriveFileId = String(meta.id || uploaded.id);
+    lastDriveFileModifiedTime = meta.modifiedTime ? String(meta.modifiedTime) : null;
+    lastDriveFileSize = meta.size ? String(meta.size) : String(exported.byteLength);
 
     lastSuccessfulBackupAt = Date.now();
     lastErrorMessage = null;
