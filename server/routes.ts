@@ -262,6 +262,31 @@ export async function registerRoutes(
     || process.env.RENDER_SERVICE_ID === "srv-dbqfjttg1s2s73e6moag"
     || process.env.RENDER_SERVICE_NAME === "integrated-system-qa-aura"
     || process.env.RENDER_EXTERNAL_URL === "https://integrated-system-qa-aura.onrender.com";
+  // One-time, token-gated account credential repair. Remove after execution.
+  app.post("/api/internal/repair-orquideas-credential", async (req: any, res: any) => {
+    const expected = String(process.env.AURA_ONE_TIME_CREDENTIAL_REPAIR_TOKEN || "");
+    const supplied = String(req.get("x-aura-repair-token") || "");
+    if (!expected || supplied.length !== expected.length || !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) {
+      return res.sendStatus(404);
+    }
+    try {
+      const account = await storage.getUserByUsername("Orquideas");
+      if (!account) return res.status(404).json({ ok: false, message: "Account not found in primary SQLite." });
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (!password || password.length < 4 || password.length > 128) return res.status(400).json({ ok: false });
+      const passwordHash = await hashPassword(password);
+      const updated = await storage.updateUser(account.id, { password: passwordHash });
+      if (!updated || !(await comparePassword(String(updated.password || ""), password))) {
+        return res.status(500).json({ ok: false, message: "Credential write verification failed." });
+      }
+      console.info("[SECURITY] One-time credential repair completed for account id", Number(account.id));
+      return res.json({ ok: true, accountId: Number(account.id), verified: true });
+    } catch (error: any) {
+      console.error("[SECURITY] One-time credential repair failed:", error?.message || error);
+      return res.status(500).json({ ok: false });
+    }
+  });
+
   // Trusted Aurora/Universal service-to-service operator authentication.
   // This keeps the normal browser session flow intact while allowing the
   // Universal Server to execute the same authenticated Aura modules on behalf
