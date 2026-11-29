@@ -239,12 +239,14 @@ export async function initApp() {
       try {
         const health = await verifySupabaseReplica();
         if (health.ok) {
-          const hydrated = await hydrateSqliteFromSupabaseReplica();
-          runtimeEvent("database-replica", "Supabase Integrate System disponível como réplica operacional", {
+          // Never hydrate the primary SQLite database from a third-party replica.
+          // The Google Drive SQLite file is the recovery authority; online providers receive snapshots only.
+          const published = await publishSqliteSnapshot();
+          runtimeEvent("database-replica", "Supabase disponível como réplica de contingência; SQLite/Google Drive permanece principal", {
             phase: "initialization",
             latencyMs: health.latencyMs,
-            hydratedTables: hydrated.tables,
-            hydratedRows: hydrated.rows,
+            publishedTables: published.tables,
+            publishedRows: published.rows,
           });
           setInterval(() => {
             void publishSqliteSnapshot().catch((error: any) => {
