@@ -12,6 +12,74 @@ import { getTableConfig } from "drizzle-orm/pg-core";
 const sqliteFile = process.env.VERCEL ? "/tmp/sqlite.db" : path.join(process.cwd(), "sqlite.db");
 console.log("[DB] sqliteFile=", sqliteFile, "exists=", fs.existsSync(sqliteFile), "size=", fs.existsSync(sqliteFile) ? fs.statSync(sqliteFile).size : 0);
 
+async function tryRestoreSqliteFromGoogleDrive() {
+  const hasLocalDb = fs.existsSync(sqliteFile) && fs.statSync(sqliteFile).size > 0;
+  if (hasLocalDb) return;
+
+  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
+  const folderId = process.env.GOOGLE_DRIVE_BACKUP_FOLDER_ID?.trim();
+
+  if (!clientId || !refreshToken || !folderId) return;
+
+  try {
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        ...(clientSecret ? { client_secret: clientSecret } : {}),
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const tokenBody: any = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || !tokenBody.access_token) {
+      throw new Error(`Google Drive OAuth HTTP ${tokenResponse.status}`);
+    }
+
+    const token = String(tokenBody.access_token);
+    const q = `'${folderId.replace(/'/g, "\\'")}' in parents and name = 'sqlite-backup.db' and trashed = false`;
+    const listResponse = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=10&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime)`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!listResponse.ok) throw new Error(`Google Drive list HTTP ${listResponse.status}`);
+
+    const files = ((await listResponse.json()) as any).files || [];
+    const latest = files[0];
+    if (!latest?.id) {
+      console.log("[DB RESTORE] Nenhum backup SQLite disponível no Google Drive.");
+      return;
+    }
+
+    const downloadResponse = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(latest.id)}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!downloadResponse.ok) throw new Error(`Google Drive download HTTP ${downloadResponse.status}`);
+
+    const backup = Buffer.from(await downloadResponse.arrayBuffer());
+    if (backup.byteLength < 100) throw new Error("Backup SQLite do Google Drive está vazio ou inválido.");
+
+    fs.mkdirSync(path.dirname(sqliteFile), { recursive: true });
+    fs.writeFileSync(sqliteFile, backup);
+    console.log(`[DB RESTORE] SQLite restaurado do Google Drive: ${backup.byteLength} bytes, arquivo ${latest.id}.`);
+  } catch (error: any) {
+    console.warn("[DB RESTORE] Google Drive indisponível durante bootstrap; SQLite local será inicializado normalmente:", error?.message || String(error));
+  }
+}
+
+await tryRestoreSqliteFromGoogleDrive();
+
 // Initialize sql.js database
 let sqlJsDb: any;
 if (fs.existsSync(sqliteFile)) {
