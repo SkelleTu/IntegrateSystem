@@ -138,7 +138,8 @@ export const isRemoteEnabled = !!dbRemote;
 export let neonOperational = false;
 
 // ─── 3. db principal — Turso quando disponível + espelhamento automático ─────
-let activeDatabase: any = dbRemote ?? dbLocal;
+// SQLite local is the authoritative working database. Google Drive persists its recoverable canonical file.
+let activeDatabase: any = dbLocal;
 const mirrorDatabase: any = dbLocal;
 export function setActiveDatabase(database: any) {
   activeDatabase = database ?? dbLocal;
@@ -235,7 +236,7 @@ export const db = new Proxy({} as any, {
 
 // ─── 4. Lista de TODOS os bancos ativos ──────────────────────────────────────
 export function getAllDatabases(): Array<typeof db> {
-  if (dbRemote) return [dbRemote, dbLocal];
+  // Third-party databases are replicas/failover targets, never write authorities.
   return [dbLocal];
 }
 
@@ -245,8 +246,8 @@ export async function multiWrite<T>(
 ): Promise<T> {
   const dbs = getAllDatabases();
 
-  // Executa a mesma operação nos dois bancos em paralelo.
-  // Nenhum banco é tratado como "primário" para fins de escrita.
+  // The owned SQLite database is the only synchronous write authority.
+  // Remote providers are updated asynchronously by their replica workers.
   const results = await Promise.allSettled(dbs.map((database) => operation(database)));
 
   const failures = results
@@ -1040,7 +1041,8 @@ export async function setupDatabase() {
   if (neonPool) {
     try {
       await verifyNeonConnection();
-      neonOperational = true;
+      // Neon connectivity is informational only; it must never become the read/write authority.
+      neonOperational = false;
     // Neon roles can arrive with an empty/nonexistent search_path; guarantee the application schema exists before unqualified DDL.
     await neonPool.query("CREATE SCHEMA IF NOT EXISTS public");
     await neonPool.query(`
