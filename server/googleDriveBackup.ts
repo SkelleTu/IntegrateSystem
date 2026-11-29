@@ -7,6 +7,7 @@ const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform
 const BACKUP_FILENAME = "sqlite-backup.db";
 const RETRY_UNAVAILABLE_MS = 15 * 1000;
 const BACKUP_INTERVAL_MS = 60 * 1000;
+const DAILY_ARCHIVE_LIMIT = 31;
 
 const driveConfig = {
   clientId: process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || "",
@@ -24,6 +25,9 @@ let lastDriveFileId: string | null = null;
 let lastDriveFileModifiedTime: string | null = null;
 let lastDriveFileSize: string | null = null;
 let driveWasUnavailable = false;
+let lastDailyArchiveDate: string | null = null;
+let lastDailyArchiveAt: number | null = null;
+let dailyArchiveCount = 0;
 
 export type GoogleDriveBackupStatus = {
   available: boolean;
@@ -34,6 +38,11 @@ export type GoogleDriveBackupStatus = {
   lastDriveFileId: string | null;
   lastDriveFileModifiedTime: string | null;
   lastDriveFileSize: string | null;
+  dailyArchiveCount: number;
+  dailyArchiveLimit: number;
+  lastDailyArchiveDate: string | null;
+  lastDailyArchiveAt: number | null;
+  dailyArchives: Array<{id:string;name:string;modifiedTime?:string;size?:string}>;
 };
 
 function configured() {
@@ -78,6 +87,47 @@ async function driveRequest(urlPath: string, init: RequestInit, token: string) {
   }
 
   return response;
+}
+
+function dateKeySP(date = new Date()): string {
+  const p = new Intl.DateTimeFormat("en-CA", {timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date).reduce<Record<string,string>>((a,x)=>{if(x.type!=="literal")a[x.type]=x.value;return a;},{});
+  return p.year+"-"+p.month+"-"+p.day;
+}
+async function listDailyArchives(token: string) {
+  const q = "'" + driveConfig.folderId + "' in parents and name contains 'sqlite-' and trashed = false";
+  const r = await driveRequest("/files?q="+encodeURIComponent(q)+"&pageSize=1000&orderBy=name desc&fields=files(id,name,size,modifiedTime)",{},token);
+  const b:any = await r.json();
+  return ((b.files||[]) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>).filter(f=>/^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(f.name)).sort((a,b)=>b.name.localeCompare(a.name));
+}
+async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
+  const name="sqlite-"+key+".db";
+  const files=await listDailyArchives(token);
+  const matches=files.filter(f=>f.name===name);
+  let result:any;
+  if(matches[0]) {
+    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(matches[0].id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body:buffer});
+    if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
+    result=await r.json();
+    for(const duplicate of matches.slice(1)) await driveRequest("/files/"+encodeURIComponent(duplicate.id),{method:"DELETE"},token);
+  } else {
+    const metadata=JSON.stringify({name,parents:[driveConfig.folderId],mimeType:"application/x-sqlite3"});
+    const boundary="aura_daily_"+Date.now().toString(36);
+    const prefix=Buffer.from("--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+metadata+"\r\n--"+boundary+"\r\nContent-Type: application/x-sqlite3\r\n\r\n");
+    const suffix=Buffer.from("\r\n--"+boundary+"--\r\n");
+    const body=Buffer.concat([prefix,buffer,suffix]);
+    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary,"Content-Length":String(body.byteLength)},body});
+    if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
+    result=await r.json();
+  }
+  return result as {id:string;name:string;size?:string;modifiedTime?:string};
+}
+async function enforceDailyRetention(token: string) {
+  const files=await listDailyArchives(token);
+  for(const f of files.slice(DAILY_ARCHIVE_LIMIT)) {
+    await driveRequest("/files/"+encodeURIComponent(f.id),{method:"DELETE"},token);
+    console.log("[GOOGLE DRIVE RETENTION] Arquivo diário removido: "+f.name);
+  }
+  dailyArchiveCount=Math.min(files.length,DAILY_ARCHIVE_LIMIT);
 }
 
 async function uploadSqliteBackup(buffer: Buffer, token: string) {
@@ -152,7 +202,24 @@ export function getGoogleDriveBackupStatus(): GoogleDriveBackupStatus {
     lastDriveFileId,
     lastDriveFileModifiedTime,
     lastDriveFileSize,
+    dailyArchiveCount,
+    dailyArchiveLimit: DAILY_ARCHIVE_LIMIT,
+    lastDailyArchiveDate,
+    lastDailyArchiveAt,
+    dailyArchives: [],
   };
+}
+
+export async function getGoogleDriveBackupStatusDetailed(): Promise<GoogleDriveBackupStatus> {
+  const status = getGoogleDriveBackupStatus();
+  if (!configured()) return status;
+  try {
+    const archives = await listDailyArchives(await accessToken());
+    dailyArchiveCount = archives.length;
+    status.dailyArchiveCount = archives.length;
+    status.dailyArchives = archives.slice(0, DAILY_ARCHIVE_LIMIT);
+  } catch (error: any) { lastErrorMessage = error?.message || String(error); }
+  return status;
 }
 
 export async function backupSqliteToGoogleDrive(): Promise<string | null> {
@@ -171,6 +238,16 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     const uploaded = await uploadSqliteBackup(exported, token);
     if (!uploaded?.id || Number(uploaded.size || exported.byteLength) <= 0) {
       throw new Error("Google Drive não confirmou o arquivo SQLite.");
+    }
+
+    const today = dateKeySP();
+    if (lastDailyArchiveDate !== today) {
+      const daily = await saveDailyArchive(exported, token, today);
+      if (!daily?.id || Number(daily.size || exported.byteLength) <= 0) throw new Error("Google Drive não confirmou o arquivo diário SQLite.");
+      await enforceDailyRetention(token);
+      lastDailyArchiveDate = today;
+      lastDailyArchiveAt = Date.now();
+      console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário sqlite-" + today + ".db salvo.");
     }
 
     const metadata = await driveRequest(
