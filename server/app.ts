@@ -10,7 +10,7 @@ import { serveStatic } from "./static";
 import { createServer } from "http";
 import path from "path";
 import fs from "fs";
-import { startGoogleDriveBackupScheduler, getGoogleDriveBackupStatus } from "./googleDriveBackup";
+import { startGoogleDriveBackupScheduler, getGoogleDriveBackupStatusDetailed, backupSqliteToGoogleDrive } from "./googleDriveBackup";
 import {
   runtimeError,
   runtimeEvent,
@@ -24,7 +24,7 @@ import { registerAuraDirectMcp } from "./direct-mcp";
 import { registerMcpCompatibilityController, runMcpCompatibilityCheck } from "./mcp-compatibility-controller";
 import { getRuntimeObservability } from "./runtime-observability";
 import { registerCreditInternalRoutes, ensureCreditInternalSchema } from "./credit-internal";
-import { getDatabaseBackupStatus, getDatabaseBackupConfig, triggerDatabaseBackup } from "./databaseManager";
+import { getDatabaseBackupStatus, getDatabaseBackupConfig } from "./databaseManager";
 import { supabaseReplicaConfigured, verifySupabaseReplica, hydrateSqliteFromSupabaseReplica, publishSqliteSnapshot } from "./supabaseReplica";
 
 const app = express();
@@ -390,14 +390,13 @@ export async function initApp() {
     });
 
     app.post("/api/database/backup", requireDatabaseAdmin, async (_req: Request, res: Response) => {
-      const result = await triggerDatabaseBackup();
-      if (!result.accepted) return res.status(503).json(result);
-      res.json(result);
+      const result = await backupSqliteToGoogleDrive();
+      if (!result) return res.status(503).json({ accepted: false, error: "Backup SQLite/Google Drive não foi confirmado." });
+      res.json({ accepted: true, fileId: result });
     });
 
-    app.get("/api/google-drive/status", (_req: Request, res: Response) => {
-      const status = getGoogleDriveBackupStatus();
-      res.json(status);
+    app.get("/api/google-drive/status", async (_req: Request, res: Response) => {
+      res.json(await getGoogleDriveBackupStatusDetailed());
     });
 
     app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
