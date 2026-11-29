@@ -280,28 +280,23 @@ export async function backupNeonToGoogleDrive() {
 }
 
 export async function getDatabaseBackupStatus(): Promise<DatabaseBackupStatus> {
-  let latencyMs: number | null = null;
-  let connected = false;
+  const started = Date.now();
   let tables = 0;
   let rows = 0;
-  if (neonPool) {
-    const started = Date.now();
-    try {
-      await neonPool.query("SELECT 1");
-      connected = true;
-      latencyMs = Date.now() - started;
-      const result = await neonPool.query(`
-        SELECT COUNT(*)::int AS tables,
-               COALESCE(SUM(n_live_tup), 0)::bigint AS rows
-        FROM pg_stat_user_tables
-        WHERE schemaname = 'public'
-      `);
-      tables = Number(result.rows[0]?.tables || 0);
-      rows = Number(result.rows[0]?.rows || 0);
-    } catch (error: any) {
-      lastError = error?.message || String(error);
+  try {
+    const tableResult = localSqlite.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+    const tableNames = (tableResult[0]?.values || []).map((row: any[]) => String(row[0]));
+    tables = tableNames.length;
+    for (const table of tableNames) {
+      const safeName = table.replace(/"/g, '""');
+      const count = localSqlite.exec(`SELECT COUNT(*) FROM "${safeName}"`);
+      rows += Number(count[0]?.values?.[0]?.[0] || 0);
     }
+  } catch (error: any) {
+    lastError = error?.message || String(error);
   }
+  const latencyMs = Date.now() - started;
+  const connected = true;
 
   let driveFiles: Array<{id: string; name: string; modifiedTime?: string; size?: string}> = [];
   if (driveConfig.clientId && driveConfig.clientSecret && driveConfig.refreshToken && driveConfig.folderId) {
@@ -313,7 +308,7 @@ export async function getDatabaseBackupStatus(): Promise<DatabaseBackupStatus> {
   }
 
   const status: DatabaseBackupStatus = {
-    database: { primary: "neon-postgresql", connected, latencyMs, tables, rows },
+    database: { primary: "sqlite-google-drive", connected, latencyMs, tables, rows },
     sqlite: { enabled: true, fileSizeBytes: localSqlite.export().byteLength, lastSyncAt: getSqliteMirrorStatus().lastSyncAt },
     backup: {
       enabled: true,
@@ -369,7 +364,7 @@ export function getDatabaseBackupConfig() {
     retentionDays: RETENTION_DAYS,
     intervalMs: DEFAULT_INTERVAL_MS,
     filenamePattern: "sqlite-DD-MM-YYYY.sql",
-    source: "Neon PostgreSQL",
+    source: "SQLite principal persistido no Google Drive; Neon é contingência",
     drive: {
       clientIdConfigured: !!driveConfig.clientId,
       clientSecretConfigured: !!driveConfig.clientSecret,
