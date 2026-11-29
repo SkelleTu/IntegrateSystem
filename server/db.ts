@@ -105,6 +105,69 @@ export function persistLocalSqlite() {
 }
 export const dbLocal = drizzle(localSqlite, { schema });
 
+async function applyOneTimeMasterCredentialRecovery() {
+  const recoveryPassword = String(process.env.AURA_MASTER_RECOVERY_PASSWORD || "");
+  const recoveryUsername = String(process.env.AURA_MASTER_RECOVERY_USERNAME || "Orquideas").trim();
+  if (!recoveryPassword || !recoveryUsername) return;
+
+  localSqlite.exec(`
+    CREATE TABLE IF NOT EXISTS aura_master_recovery_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      username TEXT NOT NULL,
+      applied_at INTEGER NOT NULL
+    )
+  `);
+
+  const applied = localSqlite.exec("SELECT id FROM aura_master_recovery_state WHERE id = 1 LIMIT 1");
+  if (applied[0]?.values?.length) return;
+
+  const quote = (v: string) => "'" + v.replace(/'/g, "''") + "'";
+  const accountResult = localSqlite.exec(
+    `SELECT id, username, role FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(${quote(recoveryUsername)})) LIMIT 1`
+  );
+  const account = accountResult[0]?.values?.[0];
+  if (!account) throw new Error("[SECURITY] Conta Master de recuperação não encontrada no SQLite.");
+  if (String(account[2] || "").trim().toLowerCase() !== "owner") {
+    throw new Error("[SECURITY] A conta de recuperação encontrada não possui papel owner.");
+  }
+
+  const { scrypt } = await import("crypto");
+  const { promisify } = await import("util");
+  const scryptAsync = promisify(scrypt);
+  const { randomBytes } = await import("crypto");
+  const salt = randomBytes(16).toString("hex");
+  const derived = await scryptAsync(recoveryPassword, salt, 64) as Buffer;
+  const passwordHash = `${derived.toString("hex")}.${salt}`;
+
+  localSqlite.run(
+    `UPDATE users SET password = ? WHERE id = ?`,
+    [passwordHash, Number(account[0])],
+  );
+  localSqlite.run(
+    `INSERT INTO aura_master_recovery_state (id, username, applied_at) VALUES (1, ?, ?)`,
+    [String(account[1]), Date.now()],
+  );
+  persistLocalSqlite();
+
+  const verify = localSqlite.exec(
+    `SELECT password FROM users WHERE id = ${Number(account[0])} LIMIT 1`
+  );
+  const stored = String(verify[0]?.values?.[0]?.[0] || "");
+  const [hashHex, verifySalt] = stored.split(".");
+  if (!/^[0-9a-f]{128}$/i.test(hashHex || "") || !/^[0-9a-f]{32}$/i.test(verifySalt || "")) {
+    throw new Error("[SECURITY] Recuperação da credencial falhou na validação do hash.");
+  }
+  const check = await scryptAsync(recoveryPassword, verifySalt, 64) as Buffer;
+  if (check.toString("hex").toLowerCase() !== hashHex.toLowerCase()) {
+    throw new Error("[SECURITY] Recuperação da credencial falhou na verificação.");
+  }
+
+  console.log("[SECURITY] Credencial Master recuperada e verificada no SQLite primário.");
+}
+
+await applyOneTimeMasterCredentialRecovery();
+
+
 // ─── 2. Turso (remote) — opcional, liga se as credenciais existirem ──────────
 export let dbRemote: any = null;
 export let tursoClient: any = null;
