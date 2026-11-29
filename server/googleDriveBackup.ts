@@ -199,7 +199,8 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
 export function startGoogleDriveBackupScheduler() {
   if (timer || process.env.VERCEL) return;
 
-  void backupSqliteToGoogleDrive();
+  running = true;
+  void backupSqliteToGoogleDrive().finally(() => { running = false; });
 
   timer = setInterval(() => {
     if (running) return;
