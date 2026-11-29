@@ -155,26 +155,16 @@ async function comparePassword(stored: string, supplied: string) {
 async function getAuthoritativeUserById(id: number): Promise<any | undefined> {
   const numericId = Number(id);
   if (!Number.isSafeInteger(numericId) || numericId <= 0) return undefined;
-  if (neonPool && neonOperational) {
-    const result = await neonPool.query(
-      'SELECT id,username,email,password,role,enterprise_id AS "enterpriseId" FROM users WHERE id=$1 LIMIT 1',
-      [numericId],
-    );
-    if (result.rows[0]) return result.rows[0];
-  }
+  // SQLite is the system of record. A remote replica is never allowed to
+  // override or invalidate the account used to deserialize a browser session.
   return storage.getUser(numericId);
 }
 
 async function getAuthoritativeUserByUsername(username: string): Promise<any | undefined> {
   const normalized = String(username ?? "").trim();
   if (!normalized) return undefined;
-  if (neonPool && neonOperational) {
-    const result = await neonPool.query(
-      'SELECT id,username,email,password,role,enterprise_id AS "enterpriseId" FROM users WHERE LOWER(TRIM(username))=LOWER(TRIM($1)) LIMIT 1',
-      [normalized],
-    );
-    if (result.rows[0]) return result.rows[0];
-  }
+  // Authenticate against the canonical SQLite row first and exclusively.
+  // Replicas are asynchronous recovery targets, not credential authorities.
   return (await storage.getUserByUsername(normalized))
     || (normalized.toLowerCase() !== normalized ? await storage.getUserByUsername(normalized.toLowerCase()) : undefined);
 }
@@ -196,6 +186,84 @@ import {
   tickets, users, fiscalSettings,
   products, batches, batchLogs, cashRegisters, sales, saleItems, payments, transactions
 } from "../shared/pg-schema.js";
+
+class SqliteSessionStore extends session.Store {
+  constructor(
+    private readonly sqlite: typeof localSqlite,
+    private readonly persist: typeof persistLocalSqlite,
+  ) {
+    super();
+  }
+
+  private expiry(sess: any): number {
+    const cookieExpiry = sess?.cookie?.expires ? new Date(sess.cookie.expires).getTime() : NaN;
+    if (Number.isFinite(cookieExpiry)) return cookieExpiry;
+    const maxAge = Number(sess?.cookie?.maxAge);
+    return Date.now() + (Number.isFinite(maxAge) && maxAge > 0 ? maxAge : 30 * 24 * 60 * 60 * 1000);
+  }
+
+  get(sid: string, callback: (err?: any, sess?: any) => void): void {
+    try {
+      const result = this.sqlite.exec(
+        "SELECT sess, expire FROM aura_sessions WHERE sid = ? LIMIT 1",
+        [sid],
+      );
+      const row = result[0]?.values?.[0];
+      if (!row) return callback(null, null);
+      const expiresAt = Number(row[1]);
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        this.sqlite.run("DELETE FROM aura_sessions WHERE sid = ?", [sid]);
+        this.persist();
+        return callback(null, null);
+      }
+      try {
+        return callback(null, JSON.parse(String(row[0])));
+      } catch {
+        this.sqlite.run("DELETE FROM aura_sessions WHERE sid = ?", [sid]);
+        this.persist();
+        return callback(null, null);
+      }
+    } catch (error) {
+      callback(error);
+    }
+  }
+
+  set(sid: string, sess: any, callback?: (err?: any) => void): void {
+    try {
+      this.sqlite.run(
+        "INSERT INTO aura_sessions (sid, sess, expire) VALUES (?, ?, ?) ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expire = excluded.expire",
+        [sid, JSON.stringify(sess), this.expiry(sess)],
+      );
+      this.persist();
+      callback?.(null);
+    } catch (error) {
+      callback?.(error);
+    }
+  }
+
+  destroy(sid: string, callback?: (err?: any) => void): void {
+    try {
+      this.sqlite.run("DELETE FROM aura_sessions WHERE sid = ?", [sid]);
+      this.persist();
+      callback?.(null);
+    } catch (error) {
+      callback?.(error);
+    }
+  }
+
+  touch(sid: string, sess: any, callback?: (err?: any) => void): void {
+    try {
+      this.sqlite.run(
+        "INSERT INTO aura_sessions (sid, sess, expire) VALUES (?, ?, ?) ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expire = excluded.expire",
+        [sid, JSON.stringify(sess), this.expiry(sess)],
+      );
+      this.persist();
+      callback?.(null);
+    } catch (error) {
+      callback?.(error);
+    }
+  }
+}
 
 export class TursoSessionStore extends session.Store {
   constructor(private readonly client: NonNullable<typeof tursoClient>) {
@@ -371,11 +439,10 @@ export async function registerRoutes(
   if (process.env.NODE_ENV === "production" && sessionSecret.length < 32) {
     throw new Error("[SECURITY] SESSION_SECRET precisa conter pelo menos 32 caracteres em produção; segredo fixo conhecido foi removido.");
   }
-  const sessionStore = neonPool && neonOperational
-    ? new NeonSessionStore(neonPool)
-    : tursoClient
-      ? new TursoSessionStore(tursoClient)
-      : new MemoryStore({ checkPeriod: 86400000 });
+  // Browser authentication must use the same authoritative SQLite database as user records.
+  // Remote replicas (Neon/Turso) are deliberately excluded from the session hot path:
+  // their quota, latency, or outages must never invalidate a valid browser login.
+  const sessionStore = new SqliteSessionStore(localSqlite, persistLocalSqlite);
   app.use(
     session({
       store: sessionStore,
