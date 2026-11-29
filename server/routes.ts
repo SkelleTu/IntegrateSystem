@@ -485,7 +485,9 @@ export async function registerRoutes(
   // Suspensions revoke access immediately, including endpoints that also serve public workflows.
   app.use(async (req: any, res: any, next: any) => {
     if (!req.isAuthenticated?.() || !req.user) return next();
-    if (!neonPool || !neonOperational) return process.env.NODE_ENV === "production" && !isIsolatedQaRuntime && !isMasterAccount(req.user) ? res.status(503).json({ message: "Controle de contas indisponível; acesso bloqueado por segurança." }) : next();
+    // SQLite/Google Drive is the account authority. Neon is an optional replica:
+    // its outage or quota exhaustion must not lock valid users out of the system.
+    if (!neonPool || !neonOperational) return next();
     try {
       const control = await neonPool.query("SELECT status FROM aura_account_controls WHERE user_id=$1",[Number(req.user.id)]);
       if (control.rows[0]?.status === "suspended") return res.status(403).json({ message: "Conta suspensa. Procure a conta master." });
