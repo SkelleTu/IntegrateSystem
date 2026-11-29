@@ -28,23 +28,59 @@ localSqlite.exec(`
 type ReplicaRow = { table_name: string; row_id: string; payload: Record<string, any> };
 
 function createSnapshot(): ReplicaRow[] {
-  const tables = localSqlite.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'aura_replica_outbox'");
+  const tables = localSqlite.exec(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'aura_replica_outbox' ORDER BY name"
+  );
   const snapshot: ReplicaRow[] = [];
+  const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+
   for (const item of tables[0]?.values || []) {
     const table = String(item[0]);
-    const safe = table.replace(/"/g, '""');
-    const result = localSqlite.exec('SELECT * FROM "' + safe + '"');
+    const safe = quote(table);
+    const info = localSqlite.exec("PRAGMA table_info(" + safe + ")");
+    const metadata = (info[0]?.values || []).map((row: any[]) => ({
+      name: String(row[1]),
+      primaryKeyOrder: Number(row[5] || 0),
+    }));
+    if (!metadata.length) continue;
+
+    const primaryKey = metadata
+      .filter(column => column.primaryKeyOrder > 0)
+      .sort((a, b) => a.primaryKeyOrder - b.primaryKeyOrder)
+      .map(column => column.name);
+    const hasRowId = (() => {
+      try {
+        localSqlite.exec("SELECT rowid FROM " + safe + " LIMIT 0");
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+
+    const result = localSqlite.exec(
+      "SELECT " + (hasRowId && primaryKey.length === 0 ? "rowid AS __aura_replica_rowid__, " : "") +
+      "* FROM " + safe
+    );
     if (!result[0]) continue;
     const columns = result[0].columns.map(String);
     for (const row of result[0].values) {
       const payload: Record<string, any> = {};
       columns.forEach((column, index) => {
+        if (column === "__aura_replica_rowid__") return;
         const value = row[index];
         payload[column] = value instanceof Uint8Array ? Array.from(value) : value;
       });
-      const id = payload.id ?? payload.sid ?? payload.slug ?? payload.username;
-      if (id === null || id === undefined) continue;
-      snapshot.push({ table_name: table, row_id: String(id), payload });
+
+      let rowId: string;
+      if (primaryKey.length) {
+        rowId = JSON.stringify(primaryKey.map(column => payload[column] ?? null));
+      } else if (hasRowId) {
+        rowId = "rowid:" + String(row[0]);
+      } else {
+        // WITHOUT ROWID tables must have a declared primary key; fail closed if malformed.
+        throw new Error("Tabela SQLite sem chave primária nem rowid replicável: " + table);
+      }
+      snapshot.push({ table_name: table, row_id: rowId, payload });
     }
   }
   return snapshot;
