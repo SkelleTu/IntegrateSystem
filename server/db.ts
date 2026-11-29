@@ -8,100 +8,93 @@ import { neonDb, neonPool, verifyNeonConnection } from "./neon-db.js";
 import * as pgSchema from "../shared/pg-schema.js";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
-// ─── 1. SQLite Local via sql.js (WASM) ─────────────────────────────────────────
-const sqliteFile = process.env.VERCEL ? "/tmp/sqlite.db" : path.join(process.cwd(), "sqlite.db");
-console.log("[DB] sqliteFile=", sqliteFile, "exists=", fs.existsSync(sqliteFile), "size=", fs.existsSync(sqliteFile) ? fs.statSync(sqliteFile).size : 0);
+// ─── 1. SQLite canônico no Google Drive; banco de trabalho em memória ────────
+const isProductionRuntime = process.env.NODE_ENV === "production" || Boolean(process.env.RENDER);
+const localDevelopmentFile = process.env.VERCEL ? "/tmp/sqlite.db" : path.join(process.cwd(), "sqlite.db");
 
-async function tryRestoreSqliteFromGoogleDrive() {
-  const hasLocalDb = fs.existsSync(sqliteFile) && fs.statSync(sqliteFile).size > 0;
-  if (hasLocalDb) return;
-
+async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
   const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
   const folderId = process.env.GOOGLE_DRIVE_BACKUP_FOLDER_ID?.trim();
-
-  if (!clientId || !refreshToken || !folderId) return;
-
-  try {
-    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        ...(clientSecret ? { client_secret: clientSecret } : {}),
-        refresh_token: refreshToken,
-        grant_type: "refresh_token",
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    const tokenBody: any = await tokenResponse.json().catch(() => ({}));
-    if (!tokenResponse.ok || !tokenBody.access_token) {
-      throw new Error(`Google Drive OAuth HTTP ${tokenResponse.status}`);
-    }
-
-    const token = String(tokenBody.access_token);
-    const q = `'${folderId.replace(/'/g, "\\'")}' in parents and name = 'sqlite-backup.db' and trashed = false`;
-    const listResponse = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=10&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime)`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    if (!listResponse.ok) throw new Error(`Google Drive list HTTP ${listResponse.status}`);
-
-    const files = ((await listResponse.json()) as any).files || [];
-    const latest = files[0];
-    if (!latest?.id) {
-      console.log("[DB RESTORE] Nenhum backup SQLite disponível no Google Drive.");
-      return;
-    }
-
-    const downloadResponse = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(latest.id)}?alt=media`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    if (!downloadResponse.ok) throw new Error(`Google Drive download HTTP ${downloadResponse.status}`);
-
-    const backup = Buffer.from(await downloadResponse.arrayBuffer());
-    if (backup.byteLength < 100) throw new Error("Backup SQLite do Google Drive está vazio ou inválido.");
-
-    fs.mkdirSync(path.dirname(sqliteFile), { recursive: true });
-    fs.writeFileSync(sqliteFile, backup);
-    console.log(`[DB RESTORE] SQLite restaurado do Google Drive: ${backup.byteLength} bytes, arquivo ${latest.id}.`);
-  } catch (error: any) {
-    console.warn("[DB RESTORE] Google Drive indisponível durante bootstrap; SQLite local será inicializado normalmente:", error?.message || String(error));
+  if (!clientId || !refreshToken || !folderId) {
+    if (isProductionRuntime) throw new Error("[DB FATAL] Google Drive não configurado. Inicialização interrompida para impedir criação de banco vazio.");
+    return null;
   }
+
+  const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      ...(clientSecret ? { client_secret: clientSecret } : {}),
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const tokenBody: any = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !tokenBody.access_token) {
+    throw new Error("[DB FATAL] OAuth Google Drive falhou (HTTP " + tokenResponse.status + ").");
+  }
+  const token = String(tokenBody.access_token);
+  const escapedFolder = folderId.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const query = "'" + escapedFolder + "' in parents and trashed = false and (name = 'sqlite-backup.db' or name contains 'sqlite-')";
+  const listResponse = await fetch(
+    "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(query) +
+    "&pageSize=100&orderBy=modifiedTime desc&fields=files(id,name,size,modifiedTime)",
+    { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) },
+  );
+  if (!listResponse.ok) throw new Error("[DB FATAL] Listagem do Google Drive falhou (HTTP " + listResponse.status + ").");
+  const files = (((await listResponse.json()) as any).files || []) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>;
+  const validFiles = files.filter(file =>
+    file.name === "sqlite-backup.db" || /^sqlite-\\d{4}-\\d{2}-\\d{2}\\.db$/.test(file.name)
+  );
+  const canonical = validFiles.find(file => file.name === "sqlite-backup.db");
+  const latestDaily = validFiles.filter(file => file.name !== "sqlite-backup.db")
+    .sort((a,b) => String(b.modifiedTime || b.name).localeCompare(String(a.modifiedTime || a.name)))[0];
+  const selected = canonical || latestDaily;
+  if (!selected?.id) throw new Error("[DB FATAL] Nenhum backup SQLite reconhecido no Google Drive. Banco vazio não será criado.");
+  const download = await fetch(
+    "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(selected.id) + "?alt=media",
+    { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) },
+  );
+  if (!download.ok) throw new Error("[DB FATAL] Download do SQLite no Google Drive falhou (HTTP " + download.status + ").");
+  const bytes = Buffer.from(await download.arrayBuffer());
+  if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+    throw new Error("[DB FATAL] O arquivo selecionado no Google Drive não é um SQLite válido.");
+  }
+  console.log("[DB RESTORE] SQLite canônico carregado diretamente do Google Drive em memória:", selected.name, bytes.byteLength, "bytes.");
+  return bytes;
 }
 
-await tryRestoreSqliteFromGoogleDrive();
-
-// Initialize sql.js database
-let sqlJsDb: any;
-if (fs.existsSync(sqliteFile)) {
-  const filebuffer = fs.readFileSync(sqliteFile);
-  const SQL = await initSqlJs();
-  sqlJsDb = new SQL.Database(filebuffer);
+let initialSqliteBytes: Buffer | null = null;
+if (isProductionRuntime) {
+  initialSqliteBytes = await loadCanonicalSqliteFromGoogleDrive();
+} else if (fs.existsSync(localDevelopmentFile) && fs.statSync(localDevelopmentFile).size > 0) {
+  initialSqliteBytes = fs.readFileSync(localDevelopmentFile);
 } else {
-  const SQL = await initSqlJs();
-  sqlJsDb = new SQL.Database();
+  initialSqliteBytes = await loadCanonicalSqliteFromGoogleDrive();
 }
 
-// Auto-save to file
-const originalExec = sqlJsDb.exec.bind(sqlJsDb);
-sqlJsDb.exec = function(...args: any[]) {
-  const result = originalExec(...args);
-  fs.writeFileSync(sqliteFile, sqlJsDb.export());
-  return result;
-};
+const SQL = await initSqlJs();
+let sqlJsDb: any;
+try {
+  sqlJsDb = initialSqliteBytes ? new SQL.Database(initialSqliteBytes) : new SQL.Database();
+  if (initialSqliteBytes) {
+    const integrity = sqlJsDb.exec("PRAGMA quick_check");
+    const result = String(integrity[0]?.values?.[0]?.[0] || "");
+    if (result !== "ok") throw new Error("SQLite quick_check: " + result);
+  }
+} catch (error) {
+  throw new Error("[DB FATAL] Não foi possível abrir/validar o SQLite canônico: " + (error as Error).message);
+}
 
 export const localSqlite = sqlJsDb;
+// Production state is held in memory and checkpointed to Google Drive by the backup
+// scheduler. The Render filesystem is deliberately never used as database storage.
 export function persistLocalSqlite() {
-  fs.writeFileSync(sqliteFile, sqlJsDb.export());
+  if (!isProductionRuntime) fs.writeFileSync(localDevelopmentFile, sqlJsDb.export());
 }
 export const dbLocal = drizzle(localSqlite, { schema });
 
