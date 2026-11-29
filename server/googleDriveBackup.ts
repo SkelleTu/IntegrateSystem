@@ -1,102 +1,229 @@
 import fs from "fs";
 import path from "path";
-import { localSqlite, dbRemote } from "./db";
+import { localSqlite } from "./db";
 
 const DEFAULT_BACKUP_DIR = "G:\\Meu Drive\\Aura System - Backups\\Banco de Dados\\sqlite";
 const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform === "win32" ? DEFAULT_BACKUP_DIR : "");
 const BACKUP_FILENAME = "sqlite-backup.db";
-const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 const RETRY_UNAVAILABLE_MS = 15 * 1000;
+const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
+
+const driveConfig = {
+  clientId: process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || "",
+  clientSecret: process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() || "",
+  refreshToken: process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim() || "",
+  folderId: process.env.GOOGLE_DRIVE_BACKUP_FOLDER_ID?.trim() || "",
+};
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let running = false;
-let lastSuccessfulBackupAt = 0;
-let lastAttemptAt = 0;
-let driveWasUnavailable = false;
+let lastSuccessfulBackupAt: number | null = null;
+let lastAttemptAt: number | null = null;
 let lastErrorMessage: string | null = null;
+let driveWasUnavailable = false;
 
 export type GoogleDriveBackupStatus = {
   available: boolean;
+  configured: boolean;
+  folderConfigured: boolean;
   lastSuccessfulBackupAt: number | null;
   lastErrorMessage: string | null;
 };
 
-function ensureBackupDir() {
-  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+function configured() {
+  return Boolean(driveConfig.clientId && driveConfig.refreshToken && driveConfig.folderId);
+}
+
+async function accessToken(): Promise<string> {
+  if (!driveConfig.clientId || !driveConfig.refreshToken) {
+    throw new Error("Credenciais OAuth do Google Drive não configuradas no ambiente de produção.");
+  }
+
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: driveConfig.clientId,
+      ...(driveConfig.clientSecret ? { client_secret: driveConfig.clientSecret } : {}),
+      refresh_token: driveConfig.refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+
+  const body: any = await response.json().catch(() => ({}));
+  if (!response.ok || !body.access_token) {
+    throw new Error(`OAuth Google Drive rejeitado (${response.status}).`);
+  }
+  return String(body.access_token);
+}
+
+async function driveRequest(urlPath: string, init: RequestInit, token: string) {
+  const response = await fetch(`https://www.googleapis.com/drive/v3${urlPath}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(init.headers || {}),
+    },
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`Google Drive HTTP ${response.status}: ${text.slice(0, 500)}`);
+  }
+
+  return response;
+}
+
+async function uploadSqliteBackup(buffer: Buffer, token: string) {
+  if (!driveConfig.folderId) throw new Error("GOOGLE_DRIVE_BACKUP_FOLDER_ID não configurado.");
+
+  const query = `'${driveConfig.folderId.replace(/'/g, "\\'")}' in parents and name = '${BACKUP_FILENAME}' and trashed = false`;
+  const listResponse = await driveRequest(
+    `/files?q=${encodeURIComponent(query)}&pageSize=10&fields=files(id,name,size,modifiedTime)`,
+    {},
+    token,
+  );
+  const files = ((await listResponse.json()) as any).files || [];
+
+  if (files[0]?.id) {
+    const response = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(files[0].id)}?uploadType=media&fields=id,name,size,modifiedTime`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(buffer.byteLength),
+        },
+        body: buffer,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Google Drive upload HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
+    }
+    return await response.json() as { id: string; name: string; size?: string };
+  }
+
+  const metadata = JSON.stringify({
+    name: BACKUP_FILENAME,
+    parents: [driveConfig.folderId],
+    mimeType: "application/x-sqlite3",
+  });
+  const boundary = "aura_" + Date.now().toString(36);
+  const prefix = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/x-sqlite3\r\n\r\n`,
+  );
+  const suffix = Buffer.from(`\r\n--${boundary}--\r\n`);
+  const body = Buffer.concat([prefix, buffer, suffix]);
+
+  const response = await fetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+        "Content-Length": String(body.byteLength),
+      },
+      body,
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Google Drive upload HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
+  }
+
+  return await response.json() as { id: string; name: string; size?: string };
 }
 
 export function getGoogleDriveBackupStatus(): GoogleDriveBackupStatus {
-  const message = dbRemote
-    ? "Google Drive API/OAuth não configurada. O backup SQLite local está bloqueado porque o banco remoto é a fonte primária."
-    : "Google Drive API/OAuth não configurada. O mecanismo atual grava apenas em pasta local e não comprova sincronização com o Google Drive.";
   return {
-    available: false,
-    lastSuccessfulBackupAt: null,
-    lastErrorMessage: message,
+    available: configured(),
+    configured: Boolean(driveConfig.clientId && driveConfig.refreshToken),
+    folderConfigured: Boolean(driveConfig.folderId),
+    lastSuccessfulBackupAt,
+    lastErrorMessage,
   };
 }
 
-export function backupSqliteToGoogleDrive(): string | null {
-  if (dbRemote) {
-    lastErrorMessage = "Backup Google Drive via SQLite bloqueado: o banco remoto é primário; o arquivo local não é uma cópia completa da produção.";
+export async function backupSqliteToGoogleDrive(): Promise<string | null> {
+  lastAttemptAt = Date.now();
+
+  if (!configured()) {
+    lastErrorMessage = "Google Drive OAuth ou pasta de backup não configurados em produção.";
     return null;
   }
-  if (process.env.VERCEL || !BACKUP_DIR) return null;
-
-  lastAttemptAt = Date.now();
-  const target = path.join(BACKUP_DIR, BACKUP_FILENAME);
-  const temporary = `${target}.tmp`;
 
   try {
-    ensureBackupDir();
-    fs.accessSync(BACKUP_DIR, fs.constants.W_OK);
+    const token = await accessToken();
+    const exported = Buffer.from(localSqlite.export());
+    if (exported.byteLength < 100) throw new Error("SQLite exportado está vazio ou inválido.");
 
-    const exported = localSqlite.export();
-    fs.writeFileSync(temporary, exported);
-    fs.renameSync(temporary, target);
+    const uploaded = await uploadSqliteBackup(exported, token);
+    if (!uploaded?.id || Number(uploaded.size || exported.byteLength) <= 0) {
+      throw new Error("Google Drive não confirmou o arquivo SQLite.");
+    }
 
     lastSuccessfulBackupAt = Date.now();
-    driveWasUnavailable = false;
     lastErrorMessage = null;
-    console.log(`[GOOGLE DRIVE BACKUP] Backup atualizado: ${target}`);
-    return target;
+    driveWasUnavailable = false;
+    console.log(`[GOOGLE DRIVE BACKUP] SQLite sincronizado em ${BACKUP_FILENAME} (${exported.byteLength} bytes).`);
+    return uploaded.id;
   } catch (error: any) {
     driveWasUnavailable = true;
     lastErrorMessage = error?.message || String(error);
-
-    try {
-      if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-    } catch {}
-
-    console.warn(`[GOOGLE DRIVE BACKUP] Falha ao atualizar backup:`, lastErrorMessage);
+    console.warn("[GOOGLE DRIVE BACKUP] Falha na sincronização:", lastErrorMessage);
     return null;
   }
 }
 
 export function startGoogleDriveBackupScheduler() {
-  if (dbRemote || process.env.VERCEL || !BACKUP_DIR || timer) return;
+  if (timer || process.env.VERCEL) return;
 
-  // Primeira tentativa imediatamente ao iniciar.
-  backupSqliteToGoogleDrive();
+  void backupSqliteToGoogleDrive();
 
-  // Enquanto o Drive estiver indisponível, tenta a cada 15s.
-  // Em condições normais, o backup continua sendo atualizado a cada 5 minutos.
   timer = setInterval(() => {
     if (running) return;
 
     const now = Date.now();
     const retryDelay = driveWasUnavailable ? RETRY_UNAVAILABLE_MS : BACKUP_INTERVAL_MS;
     const referenceTime = driveWasUnavailable ? lastAttemptAt : lastSuccessfulBackupAt;
-    const needsBackup = now - referenceTime >= retryDelay;
-    if (!needsBackup) return;
 
-    running = true;
-    try {
-      backupSqliteToGoogleDrive();
-    } finally {
-      running = false;
+    if (!referenceTime || now - referenceTime >= retryDelay) {
+      running = true;
+      void backupSqliteToGoogleDrive().finally(() => {
+        running = false;
+      });
     }
   }, 1000);
 
   timer.unref?.();
+}
+
+export function getGoogleDriveBackupConfig() {
+  return {
+    filename: BACKUP_FILENAME,
+    intervalMs: BACKUP_INTERVAL_MS,
+    retryUnavailableMs: RETRY_UNAVAILABLE_MS,
+    drive: {
+      clientIdConfigured: Boolean(driveConfig.clientId),
+      clientSecretConfigured: Boolean(driveConfig.clientSecret),
+      refreshTokenConfigured: Boolean(driveConfig.refreshToken),
+      folderIdConfigured: Boolean(driveConfig.folderId),
+    },
+  };
+}
+
+// Kept for compatibility with older callers.
+export function persistLocalBackupCopy() {
+  if (!BACKUP_DIR) return null;
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const target = path.join(BACKUP_DIR, BACKUP_FILENAME);
+    fs.writeFileSync(target, Buffer.from(localSqlite.export()));
+    return target;
+  } catch (error: any) {
+    lastErrorMessage = error?.message || String(error);
+    return null;
+  }
 }
