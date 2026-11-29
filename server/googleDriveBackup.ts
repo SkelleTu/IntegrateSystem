@@ -241,14 +241,12 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     }
 
     const today = dateKeySP();
-    if (lastDailyArchiveDate !== today) {
-      const daily = await saveDailyArchive(exported, token, today);
-      if (!daily?.id || Number(daily.size || exported.byteLength) <= 0) throw new Error("Google Drive não confirmou o arquivo diário SQLite.");
-      await enforceDailyRetention(token);
-      lastDailyArchiveDate = today;
-      lastDailyArchiveAt = Date.now();
-      console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário sqlite-" + today + ".db salvo.");
-    }
+    const daily = await saveDailyArchive(exported, token, today);
+    if (!daily?.id || Number(daily.size || exported.byteLength) <= 0) throw new Error("Google Drive não confirmou o arquivo diário SQLite.");
+    await enforceDailyRetention(token);
+    lastDailyArchiveDate = today;
+    lastDailyArchiveAt = Date.now();
+    console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário sqlite-" + today + ".db atualizado.");
 
     const metadata = await driveRequest(
       `/files/${encodeURIComponent(uploaded.id)}?fields=id,name,size,modifiedTime,parents`,
