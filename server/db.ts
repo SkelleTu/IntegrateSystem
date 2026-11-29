@@ -130,7 +130,7 @@ if (!process.env.DATABASE_URL && process.env.TURSO_DATABASE_URL && process.env.T
 
 if (!dbRemote && neonDb) {
   dbRemote = neonDb;
-  console.log("[DB] Neon PostgreSQL ativado como banco principal.");
+  console.log("[DB] Neon PostgreSQL detectado como contingência; SQLite local permanece como banco principal.");
 }
 
 export const isRemoteEnabled = !!dbRemote;
