@@ -20,6 +20,7 @@ import {
   Network,
   CreditCard,
   BrainCircuit,
+  Database,
 } from "lucide-react";
 import { 
   DropdownMenu, 
