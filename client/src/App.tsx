@@ -146,6 +146,12 @@ function Router() {
     );
   }
 
+  // A conta autenticada sem estabelecimento precisa entrar primeiro no fluxo de vínculo/configuração.
+  // Não renderizar o dashboard antes dessa condição evita que a Home tente operar com enterpriseId nulo.
+  if (user && !user.enterpriseId && location !== "/setup") {
+    return <SetupEnterprise />;
+  }
+
   // Routes that should be full screen without the main layout
   const isAuthPage = ["/login", "/register", "/setup"].includes(location);
 
