@@ -148,7 +148,8 @@ async function publishNeon(rows: ReplicaRow[], syncId: string) {
     const params: any[] = [];
     for (const row of batch) {
       const n = params.length;
-      values.push('(
+      values.push('($' + (n + 1) + ',$' + (n + 2) + ',$' + (n + 3) + '::jsonb,NOW(),$' + (n + 4) + ')');
+      params.push(row.table_name, row.row_id, JSON.stringify(row.payload), syncId);
     }
     await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at,sync_id)
       VALUES ${values.join(",")}
