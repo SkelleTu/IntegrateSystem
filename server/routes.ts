@@ -182,6 +182,7 @@ async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> 
 import { eq, desc, asc, and, isNull, gte, lte, or } from "drizzle-orm";
 import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational } from "./db";
 import { insertFiscalSettingsSchema } from "../shared/schema";
+import { getGoogleDriveBackupStatus } from "./googleDriveBackup";
 import {
   tickets, users, fiscalSettings,
   products, batches, batchLogs, cashRegisters, sales, saleItems, payments, transactions
@@ -699,6 +700,25 @@ export async function registerRoutes(
           timestamp: Date.now(),
         });
       }
+    }
+    const driveBackup = getGoogleDriveBackupStatus();
+    const checkpointAgeMs = driveBackup.lastSuccessfulBackupAt
+      ? Date.now() - driveBackup.lastSuccessfulBackupAt
+      : null;
+    // SQLite is the canonical working database; Google Drive is its durable checkpoint.
+    // Report healthy only after an actual successful backup, not merely configured secrets.
+    if (driveBackup.available && checkpointAgeMs !== null && checkpointAgeMs <= 120000) {
+      return res.json({
+        status: "online",
+        provider: "google-drive-sqlite",
+        durable: true,
+        workingDatabase: "sqlite-memory",
+        lastSuccessfulBackupAt: driveBackup.lastSuccessfulBackupAt,
+        checkpointAgeMs,
+        lastError: null,
+        message: "SQLite principal ativo; checkpoint íntegro confirmado no Google Drive.",
+        timestamp: Date.now(),
+      });
     }
     const localOnly = databases.length === 1 && databases[0] === dbLocal;
     const production = process.env.NODE_ENV === "production";
