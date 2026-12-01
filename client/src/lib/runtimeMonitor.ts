@@ -77,6 +77,7 @@ function postEvent(event: string, message: string, data: RuntimeData = {}) {
 
     void telemetryFetch(ENDPOINT, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body,
       keepalive: body.length < 60_000,
