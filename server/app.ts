@@ -171,20 +171,6 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get("/api/runtime/observability", async (req: Request, res: Response) => {
-  const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-  if (!token || !verifyMcpAccessToken(token, "aura.read")) {
-    return res.status(401).json({ ok: false, error: "Valid MCP aura.read token required" });
-  }
-  res.json(await getRuntimeObservability({
-    limit: Number(req.query.limit ?? 250),
-    sinceSequence: Number(req.query.sinceSequence ?? 0),
-    event: typeof req.query.event === "string" ? req.query.event : undefined,
-    traceId: typeof req.query.traceId === "string" ? req.query.traceId : undefined,
-    requestId: typeof req.query.requestId === "string" ? req.query.requestId : undefined,
-  }));
-});
-
 // Public status endpoint returns liveness only; never expose process, host, or operator internals.
 app.get("/api/runtime/status", (_req: Request, res: Response) => {
   // Public liveness must not disclose correlation identifiers or internal operator mode.
@@ -336,7 +322,30 @@ export async function initApp() {
         requestId: res.locals.requestId || null,
         operatorMode: res.locals.operatorMode || null,
         ...data,
-      });
+      }); 
+
+    // Runtime diagnostics are visible to authenticated system administrators only.
+    // Scoped MCP read tokens remain supported for service-to-service diagnostics.
+    app.get("/api/runtime/observability", async (req: Request, res: Response) => {
+      const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+      const mcpAuthorized = Boolean(token && verifyMcpAccessToken(token, "aura.read"));
+      const role = String((req as any).user?.role || "").toLowerCase();
+      const adminSession =
+        typeof (req as any).isAuthenticated === "function" &&
+        (req as any).isAuthenticated() &&
+        ["owner", "admin"].includes(role);
+      if (!adminSession && !mcpAuthorized) {
+        return res.status(401).json({ ok: false, error: "Authenticated administrator or scoped MCP token required" });
+      }
+      res.json(await getRuntimeObservability({
+        limit: Number(req.query.limit ?? 250),
+        sinceSequence: Number(req.query.sinceSequence ?? 0),
+        event: typeof req.query.event === "string" ? req.query.event : undefined,
+        traceId: typeof req.query.traceId === "string" ? req.query.traceId : undefined,
+        requestId: typeof req.query.requestId === "string" ? req.query.requestId : undefined,
+      }));
+    });
+
       res.json({ ok: true });
     });
     registerCreditInternalRoutes(app);
