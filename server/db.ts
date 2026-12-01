@@ -50,22 +50,42 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   const validFiles = files.filter(file =>
     file.name === "sqlite-backup.db" || /^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(file.name)
   );
-  const canonical = validFiles.find(file => file.name === "sqlite-backup.db");
-  const latestDaily = validFiles.filter(file => file.name !== "sqlite-backup.db")
-    .sort((a,b) => String(b.modifiedTime || b.name).localeCompare(String(a.modifiedTime || a.name)))[0];
-  const selected = canonical || latestDaily;
-  if (!selected?.id) throw new Error("[DB FATAL] Nenhum backup SQLite reconhecido no Google Drive. Banco vazio não será criado.");
-  const download = await fetch(
-    "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(selected.id) + "?alt=media",
-    { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) },
+  // Canonical and dated archives are peers: the newest successful Drive write wins.
+  // The canonical filename may be older than today's archive after an interrupted upload.
+  const candidates = [...validFiles].sort((a,b) =>
+    String(b.modifiedTime || b.name).localeCompare(String(a.modifiedTime || a.name))
   );
-  if (!download.ok) throw new Error("[DB FATAL] Download do SQLite no Google Drive falhou (HTTP " + download.status + ").");
-  const bytes = Buffer.from(await download.arrayBuffer());
-  if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
-    throw new Error("[DB FATAL] O arquivo selecionado no Google Drive não é um SQLite válido.");
+  if (!candidates.length) throw new Error("[DB FATAL] Nenhum backup SQLite reconhecido no Google Drive. Banco vazio não será criado.");
+
+  const SQL = await initSqlJs();
+  const failures: string[] = [];
+  for (const candidate of candidates) {
+    try {
+      const download = await fetch(
+        "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(candidate.id) + "?alt=media",
+        { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) },
+      );
+      if (!download.ok) throw new Error("download HTTP " + download.status);
+      const bytes = Buffer.from(await download.arrayBuffer());
+      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+        throw new Error("assinatura SQLite inválida");
+      }
+      const probe = new SQL.Database(bytes);
+      try {
+        const integrity = probe.exec("PRAGMA quick_check");
+        const check = String(integrity[0]?.values?.[0]?.[0] || "");
+        if (check !== "ok") throw new Error("quick_check: " + check);
+      } finally {
+        probe.close();
+      }
+      console.log("[DB RESTORE] SQLite íntegro carregado do Google Drive:", candidate.name, bytes.byteLength, "bytes; modifiedTime:", candidate.modifiedTime || "indisponível");
+      return bytes;
+    } catch (error: any) {
+      failures.push(candidate.name + ": " + (error?.message || String(error)));
+      console.error("[DB RESTORE] Arquivo ignorado por falha de validação:", candidate.name, error?.message || error);
+    }
   }
-  console.log("[DB RESTORE] SQLite canônico carregado diretamente do Google Drive em memória:", selected.name, bytes.byteLength, "bytes.");
-  return bytes;
+  throw new Error("[DB FATAL] Nenhum backup SQLite íntegro pôde ser restaurado do Google Drive. " + failures.join(" | "));
 }
 
 let initialSqliteBytes: Buffer | null = null;
