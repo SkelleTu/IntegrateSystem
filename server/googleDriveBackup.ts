@@ -142,7 +142,7 @@ async function verifyUploadedSqlite(fileId: string, expected: Buffer, token: str
   if (actual.byteLength !== expected.byteLength || hash(actual) !== hash(expected)) {
     throw new Error(label + " foi enviado, mas a validação SHA-256 do conteúdo falhou.");
   }
-  if (actual.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+  if (actual.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
     throw new Error(label + " não contém uma assinatura SQLite válida.");
   }
 }
