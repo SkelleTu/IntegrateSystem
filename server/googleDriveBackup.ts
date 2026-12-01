@@ -1,4 +1,5 @@
 import fs from "fs";
+import { createHash } from "node:crypto";
 import path from "path";
 import { localSqlite } from "./db";
 
@@ -7,7 +8,7 @@ const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform
 const BACKUP_FILENAME = "sqlite-backup.db";
 const RETRY_UNAVAILABLE_MS = 15 * 1000;
 const BACKUP_INTERVAL_MS = 60 * 1000;
-const DAILY_ARCHIVE_LIMIT = 31;
+const DAILY_ARCHIVE_LIMIT = 30;
 
 const driveConfig = {
   clientId: process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || "",
@@ -130,6 +131,22 @@ async function enforceDailyRetention(token: string) {
   dailyArchiveCount=Math.min(files.length,DAILY_ARCHIVE_LIMIT);
 }
 
+async function verifyUploadedSqlite(fileId: string, expected: Buffer, token: string, label: string) {
+  const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media", {
+    headers: { Authorization: "Bearer " + token },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!response.ok) throw new Error(label + " não pôde ser relido para validação (HTTP " + response.status + ").");
+  const actual = Buffer.from(await response.arrayBuffer());
+  const hash = (value: Buffer) => createHash("sha256").update(value).digest("hex");
+  if (actual.byteLength !== expected.byteLength || hash(actual) !== hash(expected)) {
+    throw new Error(label + " foi enviado, mas a validação SHA-256 do conteúdo falhou.");
+  }
+  if (actual.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+    throw new Error(label + " não contém uma assinatura SQLite válida.");
+  }
+}
+
 async function uploadSqliteBackup(buffer: Buffer, token: string) {
   if (!driveConfig.folderId) throw new Error("GOOGLE_DRIVE_BACKUP_FOLDER_ID não configurado.");
 
@@ -239,10 +256,12 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     if (!uploaded?.id || Number(uploaded.size || exported.byteLength) <= 0) {
       throw new Error("Google Drive não confirmou o arquivo SQLite.");
     }
+    await verifyUploadedSqlite(uploaded.id, exported, token, BACKUP_FILENAME);
 
     const today = dateKeySP();
     const daily = await saveDailyArchive(exported, token, today);
     if (!daily?.id || Number(daily.size || exported.byteLength) <= 0) throw new Error("Google Drive não confirmou o arquivo diário SQLite.");
+    await verifyUploadedSqlite(daily.id, exported, token, "Arquivo diário " + daily.name);
     await enforceDailyRetention(token);
     lastDailyArchiveDate = today;
     lastDailyArchiveAt = Date.now();
