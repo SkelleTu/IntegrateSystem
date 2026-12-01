@@ -91,11 +91,11 @@ export default function DatabaseManager() {
               <Info label="Fuso" value="America/Sao_Paulo" />
               <Info label="Retenção" value={`${data.drive.lastFiles.length}/30 arquivos`} />
               <Info label="Frequência" value={`A cada ${Math.round(data.backup.intervalMs / 60000)} min + acionamento manual`} />
-              <Info label="Último arquivo" value={data.backup.lastFileName || "Ainda não enviado"} />
+              <Info label="Último arquivo" value={data.drive.lastFiles[0]?.name || data.backup.lastFileName || "Ainda não enviado"} />
               <Info label="Último sucesso" value={formatDate(data.backup.lastSuccessAt)} />
             </CardContent>
             <div className="px-6 pb-6 flex flex-col sm:flex-row gap-2">
-              <Button className="bg-cyan-500/15 border border-cyan-300/20 text-cyan-100 hover:bg-cyan-500/25" onClick={() => backup.mutate()} disabled={backup.isPending || !configured}><UploadCloud className={`w-4 h-4 mr-2 ${backup.isPending ? "animate-pulse" : ""}`} />{backup.isPending ? "Gerando e enviando SQL..." : "Executar backup agora"}</Button>
+              <Button className="bg-cyan-500/15 border border-cyan-300/20 text-cyan-100 hover:bg-cyan-500/25" onClick={() => backup.mutate()} disabled={backup.isPending || !configured}><UploadCloud className={`w-4 h-4 mr-2 ${backup.isPending ? "animate-pulse" : ""}`} />{backup.isPending ? "Gerando e enviando backup SQLite..." : "Executar backup agora"}</Button>
               {!configured && <p className="text-[11px] text-amber-300/80 self-center">Configure as credenciais OAuth e a pasta do Google Drive no ambiente de produção.</p>}
             </div>
             {backup.isError && <div className="mx-6 mb-6 rounded-xl border border-red-400/20 bg-red-400/5 p-3 text-xs text-red-300">{(backup.error as Error).message}</div>}
@@ -110,7 +110,7 @@ export default function DatabaseManager() {
               <Row label="Checkpoint no Drive" ok={!!data.backup.lastSuccessAt} value={data.backup.lastSuccessAt ? "ÍNTEGRO" : "PENDENTE"} />
               <Row label="Google Drive" ok={data.drive.configured} value={data.drive.configured ? "ONLINE" : "AGUARDANDO CONFIGURAÇÃO"} />
               <Row label="Retenção" ok={data.drive.lastFiles.length <= 30} value={`${data.drive.lastFiles.length}/30 arquivos`} />
-              <Row label="Arquivo diário" ok={!!data.backup.lastFileName} value={data.backup.lastFileName || "—"} />
+              <Row label="Arquivo diário" ok={!!data.drive.lastFiles[0]?.name} value={data.drive.lastFiles[0]?.name || "—"} />
             </CardContent>
           </Card>
         </div>
