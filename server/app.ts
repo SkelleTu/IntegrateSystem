@@ -195,12 +195,6 @@ export async function initApp() {
     const { setupDatabase } = await import("./db");
     await setupDatabase();
 
-    startReplicaSyncScheduler();
-    runtimeEvent("database-replica", "Fila persistente de contingência iniciada; SQLite/Google Drive permanece principal", {
-      phase: "initialization",
-      intervalMs: Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 30000),
-    });
-
     // One-time-by-absence master provisioning. The password is supplied only as
     // a Render secret; it is scrypt-hashed and never logged or returned by an API.
     const masterUsername = String(process.env.AURA_MASTER_USERNAME || "master").trim();
@@ -271,6 +265,14 @@ export async function initApp() {
     }
 
     await enableDurableRuntimePersistence();
+
+    // Start replica publication only after the canonical Google Drive SQLite
+    // checkpoint has been restored and durable runtime persistence is active.
+    startReplicaSyncScheduler();
+    runtimeEvent("database-replica", "Fila persistente iniciada após restauração da base canônica SQLite/Google Drive", {
+      phase: "initialization",
+      intervalMs: Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 300000),
+    });
 
     runtimeEvent("database-ready", "Banco de dados inicializado", {
       phase: "initialization",
