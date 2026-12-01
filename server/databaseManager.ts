@@ -3,7 +3,7 @@ import { getSqliteMirrorStatus } from "./sqliteMirror.js";
 import { backupSqliteToGoogleDrive, getGoogleDriveBackupStatusDetailed } from "./googleDriveBackup.js";
 
 const TZ = "America/Sao_Paulo";
-const RETENTION_DAYS = 31;
+const RETENTION_DAYS = 30;
 const INTERVAL_MS = 60 * 1000;
 
 export async function getDatabaseBackupStatus() {
