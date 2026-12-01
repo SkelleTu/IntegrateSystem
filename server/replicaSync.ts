@@ -226,6 +226,7 @@ export function getReplicaSyncStatus() {
   return {
     intervalMs,
     supabaseConfigured: Boolean(supabaseKey),
+    neonConfigured: Boolean(neonPool),
     queuedSnapshotAt: row[0] ? Number(row[0]) : null,
     supabaseSyncedAt: row[1] ? Number(row[1]) : null,
     neonSyncedAt: row[2] ? Number(row[2]) : null,
