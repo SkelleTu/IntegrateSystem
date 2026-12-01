@@ -9,6 +9,7 @@ type Status = {
   sqlite: { enabled: boolean; fileSizeBytes: number; lastSyncAt: number | null };
   backup: { enabled: boolean; configured: boolean; lastAttemptAt: number | null; lastSuccessAt: number | null; lastFileName: string | null; lastDriveFileId: string | null; lastError: string | null; retentionDays: number; intervalMs: number; timezone: string };
   drive: { configured: boolean; folderConfigured: boolean; lastFiles: Array<{ id: string; name: string; modifiedTime?: string; size?: string }> };
+  replicas: { intervalMs: number; supabaseConfigured: boolean; neonConfigured: boolean; supabaseSyncedAt: number | null; neonSyncedAt: number | null; lastSupabaseSuccessAt: number | null; lastNeonSuccessAt: number | null; lastSupabaseError: string | null; lastNeonError: string | null; pendingSupabase: boolean; pendingNeon: boolean };
 };
 
 async function fetchStatus(): Promise<Status> {
@@ -77,6 +78,26 @@ export default function DatabaseManager() {
           <Metric icon={HardDrive} label="SQLite principal" value={formatBytes(data.sqlite.fileSizeBytes)} sub={data.backup.lastSuccessAt ? `Checkpoint íntegro · ${formatDate(data.backup.lastSuccessAt)}` : "Aguardando checkpoint"} ok={data.sqlite.enabled} />
           <Metric icon={Cloud} label="Google Drive" value={data.drive.configured ? "Conectado" : "Não configurado"} sub={data.drive.folderConfigured ? "Pasta de backup definida" : "Pasta de destino ausente"} ok={data.drive.configured} />
         </div>
+
+        <Card className="bg-black/35 border-white/8 backdrop-blur-xl">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm flex items-center gap-2"><Layers3 className="w-4 h-4 text-cyan-300" />Réplicas de contingência</CardTitle>
+            <CardDescription className="text-xs text-zinc-500">Cópias secundárias sincronizadas a partir do SQLite principal. Elas nunca substituem a base oficial.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-white/6 bg-white/[0.02] p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-zinc-200">Supabase</span><StateBadge ok={data.replicas.supabaseConfigured && !data.replicas.pendingSupabase && !data.replicas.lastSupabaseError && !!data.replicas.lastSupabaseSuccessAt}>{!data.replicas.supabaseConfigured ? "NÃO CONFIGURADO" : data.replicas.pendingSupabase ? "SINCRONIZANDO" : data.replicas.lastSupabaseError ? "ERRO" : data.replicas.lastSupabaseSuccessAt ? "SINCRONIZADO" : "AGUARDANDO"}</StateBadge></div>
+              <p className="text-[10px] text-zinc-500">Última sincronização: {formatDate(data.replicas.lastSupabaseSuccessAt || data.replicas.supabaseSyncedAt)}</p>
+              {data.replicas.lastSupabaseError && <p className="text-[10px] text-amber-300 break-words">{data.replicas.lastSupabaseError}</p>}
+            </div>
+            <div className="rounded-xl border border-white/6 bg-white/[0.02] p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-zinc-200">Neon PostgreSQL</span><StateBadge ok={data.replicas.neonConfigured && !data.replicas.pendingNeon && !data.replicas.lastNeonError && !!data.replicas.lastNeonSuccessAt}>{!data.replicas.neonConfigured ? "NÃO CONFIGURADO" : data.replicas.pendingNeon ? "SINCRONIZANDO" : data.replicas.lastNeonError ? "ERRO" : data.replicas.lastNeonSuccessAt ? "SINCRONIZADO" : "AGUARDANDO"}</StateBadge></div>
+              <p className="text-[10px] text-zinc-500">Última sincronização: {formatDate(data.replicas.lastNeonSuccessAt || data.replicas.neonSyncedAt)}</p>
+              {data.replicas.lastNeonError && <p className="text-[10px] text-amber-300 break-words">{data.replicas.lastNeonError}</p>}
+            </div>
+            <p className="md:col-span-2 text-[10px] text-zinc-600">Intervalo automático: {Math.round(data.replicas.intervalMs / 60000)} min · Cada sincronização reconcilia o snapshot completo e remove registros obsoletos somente após concluir todos os lotes.</p>
+          </CardContent>
+        </Card>
 
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           <Card className="xl:col-span-2 bg-black/35 border-white/8 backdrop-blur-xl">
