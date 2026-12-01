@@ -7,7 +7,7 @@ const supabaseKey =
   process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
   "";
 const supabaseUrl = (process.env.SUPABASE_URL?.trim() || "https://" + supabaseProject + ".supabase.co").replace(/\/$/, "");
-const intervalMs = Math.max(15000, Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 30000));
+const intervalMs = Math.max(15000, Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 300000));
 let running = false;
 let lastSnapshotAt: number | null = null;
 let lastSupabaseSuccessAt: number | null = null;
@@ -87,7 +87,14 @@ function createSnapshot(): ReplicaRow[] {
 }
 
 function persistOutbox(snapshot: ReplicaRow[]) {
-  const payload = JSON.stringify(snapshot);
+  // The outbox is a durable sync manifest, not a second copy of every business row.
+  // The full snapshot stays in the bounded sync worker and is streamed in batches.
+  const payload = JSON.stringify({
+    version: 1,
+    rowCount: snapshot.length,
+    tableCount: new Set(snapshot.map(row => row.table_name)).size,
+    generatedAt: Date.now(),
+  });
   const statement = localSqlite.prepare(`INSERT INTO aura_replica_outbox (id,payload,updated_at,supabase_synced_at,neon_synced_at)
     VALUES (1,?,?,NULL,NULL)
     ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,supabase_synced_at=NULL,neon_synced_at=NULL`);
