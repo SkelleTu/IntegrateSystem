@@ -348,8 +348,6 @@ export async function initApp() {
       }));
     });
 
-      res.json({ ok: true });
-    });
     registerCreditInternalRoutes(app);
 
     // OAuth do MCP é registrado depois das sessões/Passport para que uma sessão
