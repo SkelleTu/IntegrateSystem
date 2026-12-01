@@ -330,8 +330,11 @@ export class DatabaseStorage implements IStorage {
   async createAndActivateEnterprise(ownerId: number, enterprise: InsertEnterprise): Promise<Enterprise> {
     this.logAction(`Criação e ativação de estabelecimento: ${enterprise.name}`);
     return await dualWriteTransaction(async (database: any) => {
-      await database.select({ id: users.id }).from(users)
-        .where(eq(users.id, ownerId)).for("update");
+      // sql.js does not implement PostgreSQL row-locking clauses (.for("update")).
+      // Keep this operation inside the SQLite transaction and rely on its serialized writer.
+      const [owner] = await database.select({ id: users.id }).from(users)
+        .where(eq(users.id, ownerId)).limit(1);
+      if (!owner) throw new Error("Conta master não encontrada para ativação do estabelecimento.");
 
       const [existing] = await database.select().from(enterprises)
         .where(and(
