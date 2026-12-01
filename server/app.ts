@@ -315,7 +315,7 @@ export async function initApp() {
     // Browser renderer telemetry must run after Passport session middleware.
     // Electron/MCP clients may alternatively authenticate with a scoped bearer token.
     app.post("/api/runtime/event", (req: Request, res: Response) => {
-      const token = req.get("authorization")?.match(/^Bearer\\s+(.+)$/i)?.[1]?.trim();
+      const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
       const mcpAuthorized = Boolean(token && verifyMcpAccessToken(token, "aura.execute"));
       const sessionAuthorized =
         typeof (req as any).isAuthenticated === "function" &&
