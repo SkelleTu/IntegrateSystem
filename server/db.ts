@@ -67,7 +67,7 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
       );
       if (!download.ok) throw new Error("download HTTP " + download.status);
       const bytes = Buffer.from(await download.arrayBuffer());
-      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") {
+      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
         throw new Error("assinatura SQLite inválida");
       }
       const probe = new SQL.Database(bytes);
