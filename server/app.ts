@@ -322,7 +322,9 @@ export async function initApp() {
         requestId: res.locals.requestId || null,
         operatorMode: res.locals.operatorMode || null,
         ...data,
-      }); 
+      });
+      res.json({ ok: true });
+    });
 
     // Runtime diagnostics are visible to authenticated system administrators only.
     // Scoped MCP read tokens remain supported for service-to-service diagnostics.
