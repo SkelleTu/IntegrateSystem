@@ -109,13 +109,15 @@ function markSynced(provider: "supabase" | "neon") {
   persistLocalSqlite();
 }
 
+
 async function publishSupabase(rows: ReplicaRow[], syncId: string) {
   if (!supabaseKey) throw new Error("SUPABASE_SECRET_KEY (ou SUPABASE_SERVICE_ROLE_KEY) não configurada no servidor.");
   const endpoint = supabaseUrl + "/rest/v1/rpc/aura_system_upsert_replica";
   const batchSize = 500;
   const totalBatches = Math.max(1, Math.ceil(rows.length / batchSize));
   for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
-    const batch = rows.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize).map(row => ({ ...row, updated_at: new Date().toISOString() }));
+    const batch = rows.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize)
+      .map(row => ({ ...row, updated_at: new Date().toISOString() }));
     const response = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -123,11 +125,15 @@ async function publishSupabase(rows: ReplicaRow[], syncId: string) {
         Authorization: "Bearer " + supabaseKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ p_rows: batch, p_sync_id: syncId, p_finalize: batchIndex === totalBatches - 1 }),
-      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({
+        p_rows: batch,
+        p_sync_id: syncId,
+        p_finalize: batchIndex === totalBatches - 1,
+      }),
+      signal: AbortSignal.timeout(30000),
     });
     if (!response.ok) {
-      const detail = (await response.text()).slice(0, 350);
+      const detail = (await response.text()).slice(0, 500);
       throw new Error("Supabase replica RPC HTTP " + response.status + ": " + detail);
     }
   }
@@ -136,8 +142,12 @@ async function publishSupabase(rows: ReplicaRow[], syncId: string) {
 async function publishNeon(rows: ReplicaRow[], syncId: string) {
   if (!neonPool) throw new Error("Neon não configurado.");
   await neonPool.query(`CREATE TABLE IF NOT EXISTS public.aura_sqlite_replica_rows (
-    table_name TEXT NOT NULL,row_id TEXT NOT NULL,payload JSONB NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    sync_id TEXT, PRIMARY KEY(table_name,row_id)
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sync_id TEXT,
+    PRIMARY KEY(table_name,row_id)
   )`);
   await neonPool.query(`ALTER TABLE public.aura_sqlite_replica_rows ADD COLUMN IF NOT EXISTS sync_id TEXT`);
   const batchSize = 500;
@@ -148,14 +158,19 @@ async function publishNeon(rows: ReplicaRow[], syncId: string) {
     const params: any[] = [];
     for (const row of batch) {
       const n = params.length;
-      values.push('($' + (n + 1) + ',$' + (n + 2) + ',$' + (n + 3) + '::jsonb,NOW(),$' + (n + 4) + ')');
+      values.push("($" + (n + 1) + ",$" + (n + 2) + ",$" + (n + 3) + "::jsonb,NOW(),$" + (n + 4) + ")");
       params.push(row.table_name, row.row_id, JSON.stringify(row.payload), syncId);
     }
-    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at,sync_id)
+    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows
+      (table_name,row_id,payload,updated_at,sync_id)
       VALUES ${values.join(",")}
-      ON CONFLICT(table_name,row_id) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW(),sync_id=EXCLUDED.sync_id`, params);
+      ON CONFLICT(table_name,row_id) DO UPDATE
+      SET payload=EXCLUDED.payload,updated_at=NOW(),sync_id=EXCLUDED.sync_id`, params);
   }
-  await neonPool.query(`DELETE FROM public.aura_sqlite_replica_rows WHERE sync_id IS DISTINCT FROM $1`, [syncId]);
+  await neonPool.query(
+    `DELETE FROM public.aura_sqlite_replica_rows WHERE sync_id IS DISTINCT FROM $1`,
+    [syncId],
+  );
 }
 
 export async function runReplicaSync() {
@@ -204,288 +219,9 @@ export function startReplicaSyncScheduler() {
 }
 
 export function getReplicaSyncStatus() {
-  const result = localSqlite.exec("SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1");
-  const row = result[0]?.values?.[0] || [];
-  return {
-    intervalMs,
-    supabaseConfigured: Boolean(supabaseKey),
-    queuedSnapshotAt: row[0] ? Number(row[0]) : null,
-    supabaseSyncedAt: row[1] ? Number(row[1]) : null,
-    neonSyncedAt: row[2] ? Number(row[2]) : null,
-    lastSnapshotAt,
-    lastSupabaseSuccessAt,
-    lastNeonSuccessAt,
-    lastSupabaseError,
-    lastNeonError,
-    pendingSupabase: Boolean(supabaseKey && !row[1]),
-    pendingNeon: Boolean(neonPool && !row[2]),
-  };
-}
- + (n + 1) + ',
-    }
-    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at)
-      VALUES ${values.join(",")}
-      ON CONFLICT(table_name,row_id) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`, params);
-  }
-}
-
-export async function runReplicaSync() {
-  if (running) return;
-  running = true;
-  try {
-    const rows = createSnapshot();
-    persistOutbox(rows);
-    lastSnapshotAt = Date.now();
-
-    if (supabaseKey) {
-      try {
-        await publishSupabase(rows);
-        markSynced("supabase");
-        lastSupabaseSuccessAt = Date.now();
-        lastSupabaseError = null;
-      } catch (error: any) {
-        lastSupabaseError = error?.message || String(error);
-        console.warn("[REPLICA] Supabase pendente:", lastSupabaseError);
-      }
-    } else {
-      lastSupabaseError = "Credencial privilegiada do Supabase ausente; sincronização desabilitada.";
-    }
-
-    if (neonPool) {
-      try {
-        await publishNeon(rows);
-        markSynced("neon");
-        lastNeonSuccessAt = Date.now();
-        lastNeonError = null;
-      } catch (error: any) {
-        lastNeonError = error?.message || String(error);
-        console.warn("[REPLICA] Neon pendente; nova tentativa automática:", lastNeonError);
-      }
-    }
-  } finally {
-    running = false;
-  }
-}
-
-export function startReplicaSyncScheduler() {
-  void runReplicaSync();
-  const timer = setInterval(() => { void runReplicaSync(); }, intervalMs);
-  timer.unref?.();
-}
-
-export function getReplicaSyncStatus() {
-  const result = localSqlite.exec("SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1");
-  const row = result[0]?.values?.[0] || [];
-  return {
-    intervalMs,
-    supabaseConfigured: Boolean(supabaseKey),
-    queuedSnapshotAt: row[0] ? Number(row[0]) : null,
-    supabaseSyncedAt: row[1] ? Number(row[1]) : null,
-    neonSyncedAt: row[2] ? Number(row[2]) : null,
-    lastSnapshotAt,
-    lastSupabaseSuccessAt,
-    lastNeonSuccessAt,
-    lastSupabaseError,
-    lastNeonError,
-    pendingSupabase: Boolean(supabaseKey && !row[1]),
-    pendingNeon: Boolean(neonPool && !row[2]),
-  };
-}
- + (n + 2) + ',
-    }
-    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at)
-      VALUES ${values.join(",")}
-      ON CONFLICT(table_name,row_id) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`, params);
-  }
-}
-
-export async function runReplicaSync() {
-  if (running) return;
-  running = true;
-  try {
-    const rows = createSnapshot();
-    persistOutbox(rows);
-    lastSnapshotAt = Date.now();
-
-    if (supabaseKey) {
-      try {
-        await publishSupabase(rows);
-        markSynced("supabase");
-        lastSupabaseSuccessAt = Date.now();
-        lastSupabaseError = null;
-      } catch (error: any) {
-        lastSupabaseError = error?.message || String(error);
-        console.warn("[REPLICA] Supabase pendente:", lastSupabaseError);
-      }
-    } else {
-      lastSupabaseError = "Credencial privilegiada do Supabase ausente; sincronização desabilitada.";
-    }
-
-    if (neonPool) {
-      try {
-        await publishNeon(rows);
-        markSynced("neon");
-        lastNeonSuccessAt = Date.now();
-        lastNeonError = null;
-      } catch (error: any) {
-        lastNeonError = error?.message || String(error);
-        console.warn("[REPLICA] Neon pendente; nova tentativa automática:", lastNeonError);
-      }
-    }
-  } finally {
-    running = false;
-  }
-}
-
-export function startReplicaSyncScheduler() {
-  void runReplicaSync();
-  const timer = setInterval(() => { void runReplicaSync(); }, intervalMs);
-  timer.unref?.();
-}
-
-export function getReplicaSyncStatus() {
-  const result = localSqlite.exec("SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1");
-  const row = result[0]?.values?.[0] || [];
-  return {
-    intervalMs,
-    supabaseConfigured: Boolean(supabaseKey),
-    queuedSnapshotAt: row[0] ? Number(row[0]) : null,
-    supabaseSyncedAt: row[1] ? Number(row[1]) : null,
-    neonSyncedAt: row[2] ? Number(row[2]) : null,
-    lastSnapshotAt,
-    lastSupabaseSuccessAt,
-    lastNeonSuccessAt,
-    lastSupabaseError,
-    lastNeonError,
-    pendingSupabase: Boolean(supabaseKey && !row[1]),
-    pendingNeon: Boolean(neonPool && !row[2]),
-  };
-}
- + (n + 3) + '::jsonb,NOW(),
-    }
-    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at)
-      VALUES ${values.join(",")}
-      ON CONFLICT(table_name,row_id) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`, params);
-  }
-}
-
-export async function runReplicaSync() {
-  if (running) return;
-  running = true;
-  try {
-    const rows = createSnapshot();
-    persistOutbox(rows);
-    lastSnapshotAt = Date.now();
-
-    if (supabaseKey) {
-      try {
-        await publishSupabase(rows);
-        markSynced("supabase");
-        lastSupabaseSuccessAt = Date.now();
-        lastSupabaseError = null;
-      } catch (error: any) {
-        lastSupabaseError = error?.message || String(error);
-        console.warn("[REPLICA] Supabase pendente:", lastSupabaseError);
-      }
-    } else {
-      lastSupabaseError = "Credencial privilegiada do Supabase ausente; sincronização desabilitada.";
-    }
-
-    if (neonPool) {
-      try {
-        await publishNeon(rows);
-        markSynced("neon");
-        lastNeonSuccessAt = Date.now();
-        lastNeonError = null;
-      } catch (error: any) {
-        lastNeonError = error?.message || String(error);
-        console.warn("[REPLICA] Neon pendente; nova tentativa automática:", lastNeonError);
-      }
-    }
-  } finally {
-    running = false;
-  }
-}
-
-export function startReplicaSyncScheduler() {
-  void runReplicaSync();
-  const timer = setInterval(() => { void runReplicaSync(); }, intervalMs);
-  timer.unref?.();
-}
-
-export function getReplicaSyncStatus() {
-  const result = localSqlite.exec("SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1");
-  const row = result[0]?.values?.[0] || [];
-  return {
-    intervalMs,
-    supabaseConfigured: Boolean(supabaseKey),
-    queuedSnapshotAt: row[0] ? Number(row[0]) : null,
-    supabaseSyncedAt: row[1] ? Number(row[1]) : null,
-    neonSyncedAt: row[2] ? Number(row[2]) : null,
-    lastSnapshotAt,
-    lastSupabaseSuccessAt,
-    lastNeonSuccessAt,
-    lastSupabaseError,
-    lastNeonError,
-    pendingSupabase: Boolean(supabaseKey && !row[1]),
-    pendingNeon: Boolean(neonPool && !row[2]),
-  };
-}
- + (n + 4) + ')');
-      params.push(row.table_name, row.row_id, JSON.stringify(row.payload), syncId);
-    }
-    await neonPool.query(`INSERT INTO public.aura_sqlite_replica_rows(table_name,row_id,payload,updated_at)
-      VALUES ${values.join(",")}
-      ON CONFLICT(table_name,row_id) DO UPDATE SET payload=EXCLUDED.payload,updated_at=NOW()`, params);
-  }
-}
-
-export async function runReplicaSync() {
-  if (running) return;
-  running = true;
-  try {
-    const rows = createSnapshot();
-    persistOutbox(rows);
-    lastSnapshotAt = Date.now();
-
-    if (supabaseKey) {
-      try {
-        await publishSupabase(rows);
-        markSynced("supabase");
-        lastSupabaseSuccessAt = Date.now();
-        lastSupabaseError = null;
-      } catch (error: any) {
-        lastSupabaseError = error?.message || String(error);
-        console.warn("[REPLICA] Supabase pendente:", lastSupabaseError);
-      }
-    } else {
-      lastSupabaseError = "Credencial privilegiada do Supabase ausente; sincronização desabilitada.";
-    }
-
-    if (neonPool) {
-      try {
-        await publishNeon(rows);
-        markSynced("neon");
-        lastNeonSuccessAt = Date.now();
-        lastNeonError = null;
-      } catch (error: any) {
-        lastNeonError = error?.message || String(error);
-        console.warn("[REPLICA] Neon pendente; nova tentativa automática:", lastNeonError);
-      }
-    }
-  } finally {
-    running = false;
-  }
-}
-
-export function startReplicaSyncScheduler() {
-  void runReplicaSync();
-  const timer = setInterval(() => { void runReplicaSync(); }, intervalMs);
-  timer.unref?.();
-}
-
-export function getReplicaSyncStatus() {
-  const result = localSqlite.exec("SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1");
+  const result = localSqlite.exec(
+    "SELECT updated_at,supabase_synced_at,neon_synced_at FROM aura_replica_outbox WHERE id=1"
+  );
   const row = result[0]?.values?.[0] || [];
   return {
     intervalMs,
