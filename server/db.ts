@@ -12,6 +12,9 @@ import { getTableConfig } from "drizzle-orm/pg-core";
 const isProductionRuntime = process.env.NODE_ENV === "production" || Boolean(process.env.RENDER);
 const localDevelopmentFile = process.env.VERCEL ? "/tmp/sqlite.db" : path.join(process.cwd(), "sqlite.db");
 
+export let lastRestoredDriveCheckpointAt: number | null = null;
+export let lastRestoredDriveFileName: string | null = null;
+
 async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
@@ -80,6 +83,9 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
       } finally {
         probe.close();
       }
+      const restoredAt = candidate.modifiedTime ? new Date(candidate.modifiedTime).getTime() : Date.now();
+      lastRestoredDriveCheckpointAt = Number.isFinite(restoredAt) ? restoredAt : Date.now();
+      lastRestoredDriveFileName = candidate.name;
       console.log("[DB RESTORE] SQLite íntegro carregado do Google Drive:", candidate.name, bytes.byteLength, "bytes; modifiedTime:", candidate.modifiedTime || "indisponível");
       return bytes;
     } catch (error: any) {
