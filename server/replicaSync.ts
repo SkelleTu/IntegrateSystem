@@ -15,6 +15,7 @@ let lastSupabaseSuccessAt: number | null = null;
 let lastNeonSuccessAt: number | null = null;
 let lastSupabaseError: string | null = null;
 let lastNeonError: string | null = null;
+let neonRetryAfter = 0;
 
 localSqlite.exec(`
   CREATE TABLE IF NOT EXISTS aura_replica_outbox (
@@ -113,29 +114,71 @@ function markSynced(provider: "supabase" | "neon") {
 async function publishSupabase(rows: ReplicaRow[], syncId: string) {
   if (!supabaseKey) throw new Error("SUPABASE_SECRET_KEY (ou SUPABASE_SERVICE_ROLE_KEY) não configurada no servidor.");
   const endpoint = supabaseUrl + "/rest/v1/rpc/aura_system_upsert_replica";
-  const batchSize = 500;
-  const totalBatches = Math.max(1, Math.ceil(rows.length / batchSize));
-  for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
-    const batch = rows.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize)
-      .map(row => ({ ...row, updated_at: new Date().toISOString() }));
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        apikey: supabaseKey,
-        Authorization: "Bearer " + supabaseKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        p_rows: batch,
-        p_sync_id: syncId,
-        p_finalize: batchIndex === totalBatches - 1,
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!response.ok) {
-      const detail = (await response.text()).slice(0, 500);
-      throw new Error("Supabase replica RPC HTTP " + response.status + ": " + detail);
+  const batchSize = 1000;
+  const concurrency = 4;
+  const batches: ReplicaRow[][] = [];
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    batches.push(rows.slice(offset, offset + batchSize));
+  }
+
+  const publishBatch = async (batch: ReplicaRow[]) => {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            apikey: supabaseKey,
+            Authorization: "Bearer " + supabaseKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            p_rows: batch.map(row => ({ ...row, updated_at: new Date().toISOString() })),
+            p_sync_id: syncId,
+            p_finalize: false,
+          }),
+          signal: AbortSignal.timeout(120000),
+        });
+        if (!response.ok) {
+          const detail = (await response.text()).slice(0, 500);
+          const error = new Error("Supabase replica RPC HTTP " + response.status + ": " + detail);
+          if (response.status < 500 && response.status !== 429) throw error;
+          lastError = error;
+        } else {
+          return;
+        }
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1500));
     }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  };
+
+  let nextBatch = 0;
+  const workers = Array.from({ length: Math.min(concurrency, batches.length) }, async () => {
+    while (nextBatch < batches.length) {
+      const index = nextBatch++;
+      await publishBatch(batches[index]);
+    }
+  });
+  await Promise.all(workers);
+
+  // Finalize only after every batch has been acknowledged, so stale rows are
+  // never deleted while another batch from this snapshot is still in flight.
+  const finalize = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      apikey: supabaseKey,
+      Authorization: "Bearer " + supabaseKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ p_rows: [], p_sync_id: syncId, p_finalize: true }),
+    signal: AbortSignal.timeout(120000),
+  });
+  if (!finalize.ok) {
+    const detail = (await finalize.text()).slice(0, 500);
+    throw new Error("Supabase replica finalize HTTP " + finalize.status + ": " + detail);
   }
 }
 
