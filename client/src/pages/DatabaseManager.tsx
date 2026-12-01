@@ -63,7 +63,7 @@ export default function DatabaseManager() {
                 <h1 className="text-2xl md:text-3xl font-black tracking-tight">Banco de Dados</h1>
               </div>
             </div>
-            <p className="mt-2 text-xs text-zinc-500 max-w-2xl">Central operacional para PostgreSQL, espelho SQLite, sincronização e proteção diária em Google Drive.</p>
+            <p className="mt-2 text-xs text-zinc-500 max-w-2xl">SQLite como base principal, Google Drive como armazenamento durável e bancos secundários como réplicas de contingência.</p>
           </div>
           <div className="flex items-center gap-2">
             <StateBadge ok={healthy}>{healthy ? "Operação protegida" : "Atenção necessária"}</StateBadge>
@@ -72,9 +72,9 @@ export default function DatabaseManager() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-          <Metric icon={Server} label="Banco principal" value="Neon PostgreSQL" sub={data.database.connected ? `Conectado · ${data.database.latencyMs ?? "—"} ms` : "Offline"} ok={data.database.connected} />
+          <Metric icon={Server} label="Banco principal" value={data.database.primary === "sqlite-google-drive" ? "SQLite + Google Drive" : data.database.primary} sub={data.database.connected ? "Fonte principal ativa" : "Offline"} ok={data.database.connected} />
           <Metric icon={Layers3} label="Estrutura" value={`${data.database.tables} tabelas`} sub={`${data.database.rows.toLocaleString("pt-BR")} registros estimados`} ok={data.database.connected} />
-          <Metric icon={HardDrive} label="SQLite local" value={formatBytes(data.sqlite.fileSizeBytes)} sub={data.sqlite.lastSyncAt ? `Persistido em ${formatDate(data.sqlite.lastSyncAt)}` : "Mirror ainda não registrado"} ok={data.sqlite.enabled} />
+          <Metric icon={HardDrive} label="SQLite principal" value={formatBytes(data.sqlite.fileSizeBytes)} sub={data.backup.lastSuccessAt ? `Checkpoint íntegro · ${formatDate(data.backup.lastSuccessAt)}` : "Aguardando checkpoint"} ok={data.sqlite.enabled} />
           <Metric icon={Cloud} label="Google Drive" value={data.drive.configured ? "Conectado" : "Não configurado"} sub={data.drive.folderConfigured ? "Pasta de backup definida" : "Pasta de destino ausente"} ok={data.drive.configured} />
         </div>
 
@@ -82,14 +82,14 @@ export default function DatabaseManager() {
           <Card className="xl:col-span-2 bg-black/35 border-white/8 backdrop-blur-xl">
             <CardHeader className="pb-3">
               <CardTitle className="text-sm flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-cyan-300" />Proteção e backup</CardTitle>
-              <CardDescription className="text-xs text-zinc-500">O arquivo é um SQL real do PostgreSQL e usa um único nome por dia.</CardDescription>
+              <CardDescription className="text-xs text-zinc-500">Backup binário SQLite validado por hash; o arquivo diário é atualizado no Google Drive e mantém no máximo 30 arquivos.</CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <Info label="Origem" value="Neon PostgreSQL" />
-              <Info label="Formato" value="Plain SQL (.sql)" />
-              <Info label="Nome diário" value="sqlite-DD-MM-YYYY.sql" />
+              <Info label="Origem" value="SQLite principal · Google Drive" />
+              <Info label="Formato" value="SQLite binário (.db)" />
+              <Info label="Nome diário" value="sqlite-YYYY-MM-DD.db" />
               <Info label="Fuso" value="America/Sao_Paulo" />
-              <Info label="Retenção" value="30 dias" />
+              <Info label="Retenção" value={`${data.drive.lastFiles.length}/30 arquivos`} />
               <Info label="Frequência" value={`A cada ${Math.round(data.backup.intervalMs / 60000)} min + acionamento manual`} />
               <Info label="Último arquivo" value={data.backup.lastFileName || "Ainda não enviado"} />
               <Info label="Último sucesso" value={formatDate(data.backup.lastSuccessAt)} />
@@ -106,10 +106,10 @@ export default function DatabaseManager() {
           <Card className="bg-black/35 border-white/8 backdrop-blur-xl">
             <CardHeader className="pb-3"><CardTitle className="text-sm flex items-center gap-2"><Activity className="w-4 h-4 text-cyan-300" />Estado operacional</CardTitle></CardHeader>
             <CardContent className="space-y-3">
-              <Row label="PostgreSQL" ok={data.database.connected} value={data.database.connected ? "ONLINE" : "OFFLINE"} />
-              <Row label="SQLite local" ok={data.sqlite.enabled} value="ATIVO" />
+              <Row label="SQLite principal" ok={data.database.connected} value={data.database.connected ? "ONLINE" : "OFFLINE"} />
+              <Row label="Checkpoint no Drive" ok={!!data.backup.lastSuccessAt} value={data.backup.lastSuccessAt ? "ÍNTEGRO" : "PENDENTE"} />
               <Row label="Google Drive" ok={data.drive.configured} value={data.drive.configured ? "ONLINE" : "AGUARDANDO CONFIGURAÇÃO"} />
-              <Row label="Retenção" ok={data.backup.retentionDays === 30} value={`${data.backup.retentionDays} dias`} />
+              <Row label="Retenção" ok={data.drive.lastFiles.length <= 30} value={`${data.drive.lastFiles.length}/30 arquivos`} />
               <Row label="Arquivo diário" ok={!!data.backup.lastFileName} value={data.backup.lastFileName || "—"} />
             </CardContent>
           </Card>
