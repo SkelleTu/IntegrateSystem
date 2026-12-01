@@ -7,6 +7,8 @@ const RETENTION_DAYS = 30;
 const INTERVAL_MS = 60 * 1000;
 
 export async function getDatabaseBackupStatus() {
+  const { getReplicaSyncStatus } = await import("./replicaSync");
+  const replicas = getReplicaSyncStatus();
   const drive = await getGoogleDriveBackupStatusDetailed();
   const checkpointAt = drive.lastSuccessfulBackupAt ?? lastRestoredDriveCheckpointAt;
   const latestArchive = drive.dailyArchives?.[0] ?? null;
@@ -43,6 +45,7 @@ export async function getDatabaseBackupStatus() {
       folderConfigured: drive.folderConfigured,
       lastFiles: drive.dailyArchives,
     },
+    replicas,
   };
 }
 
