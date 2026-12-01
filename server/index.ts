@@ -66,21 +66,21 @@ process.once("SIGTERM", () => shutdown("SIGTERM"));
       });
     });
 
-    // Open the port immediately so Render can detect the service while the
-    // remote database is initializing. /health remains 503 until initApp finishes.
+    // Finish database restoration, route registration and readiness checks before
+    // opening the port. Render detects the service only when the application is usable.
+    await initApp();
+
     httpServer.listen(
       { port, host: "0.0.0.0", reusePort: true },
       () => {
         log(`serving on port ${port}`);
         runtimeEvent("server-listening", `Servidor ouvindo na porta ${port}`, {
           phase: "server",
-          progress: 20,
+          progress: 100,
           port,
         });
       },
     );
-
-    await initApp();
 
     void import("./mcp-compatibility-controller").then(
       ({ startMcpCompatibilityLoop }) => startMcpCompatibilityLoop(),
