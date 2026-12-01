@@ -172,17 +172,20 @@ async function enforceDailyRetention(token: string) {
 }
 
 async function verifyUploadedSqlite(fileId: string, expected: Buffer, token: string, label: string) {
-  const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media", {
-    headers: { Authorization: "Bearer " + token },
-    signal: AbortSignal.timeout(45000),
-  });
-  if (!response.ok) throw new Error(label + " não pôde ser relido para validação (HTTP " + response.status + ").");
-  const actual = Buffer.from(await response.arrayBuffer());
-  const hash = (value: Buffer) => createHash("sha256").update(value).digest("hex");
-  if (actual.byteLength !== expected.byteLength || hash(actual) !== hash(expected)) {
-    throw new Error(label + " foi enviado, mas a validação SHA-256 do conteúdo falhou.");
+  // Drive exposes a server-computed MD5 for binary files. Compare metadata instead
+  // of downloading the full database a second time into Node memory.
+  const response = await driveRequest(
+    "/files/" + encodeURIComponent(fileId) + "?fields=id,name,size,md5Checksum",
+    {},
+    token,
+  );
+  if (!response.ok) throw new Error(label + " não pôde ser consultado para validação (HTTP " + response.status + ").");
+  const metadata: any = await response.json();
+  const expectedHash = createHash("md5").update(expected).digest("hex");
+  if (Number(metadata.size) !== expected.byteLength || String(metadata.md5Checksum || "").toLowerCase() !== expectedHash) {
+    throw new Error(label + " foi enviado, mas a validação MD5 do Google Drive não corresponde ao conteúdo local.");
   }
-  if (actual.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
+  if (expected.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
     throw new Error(label + " não contém uma assinatura SQLite válida.");
   }
 }
@@ -289,7 +292,8 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
 
   try {
     const token = await accessToken();
-    const exported = Buffer.from(localSqlite.export());
+    const exportedBytes = localSqlite.export();
+    const exported = Buffer.from(exportedBytes.buffer as ArrayBuffer, exportedBytes.byteOffset, exportedBytes.byteLength);
     if (exported.byteLength < 100) throw new Error("SQLite exportado está vazio ou inválido.");
 
     const uploaded = await uploadSqliteBackup(exported, token);
@@ -305,7 +309,7 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     await enforceDailyRetention(token);
     lastDailyArchiveDate = today;
     lastDailyArchiveAt = Date.now();
-    console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário sqlite-" + today + ".db atualizado.");
+    console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário " + daily.name + " atualizado.");
 
     const metadata = await driveRequest(
       `/files/${encodeURIComponent(uploaded.id)}?fields=id,name,size,modifiedTime,parents`,
