@@ -87,7 +87,7 @@ export default function DatabaseManager() {
             <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <Info label="Origem" value="SQLite principal · Google Drive" />
               <Info label="Formato" value="SQLite binário (.db)" />
-              <Info label="Nome diário" value="sqlite-YYYY-MM-DD.db" />
+              <Info label="Nome diário" value="sqlite-DD-MM-YYYY.db" />
               <Info label="Fuso" value="America/Sao_Paulo" />
               <Info label="Retenção" value={`${data.drive.lastFiles.length}/30 arquivos`} />
               <Info label="Frequência" value={`A cada ${Math.round(data.backup.intervalMs / 60000)} min + acionamento manual`} />
