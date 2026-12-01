@@ -54,7 +54,7 @@ export function getDatabaseBackupConfig() {
     timezone: TZ,
     retentionDays: RETENTION_DAYS,
     intervalMs: INTERVAL_MS,
-    filenamePattern: "sqlite-YYYY-MM-DD.db",
+    filenamePattern: "sqlite-DD-MM-YYYY.db",
     source: "SQLite próprio persistido no Google Drive; bancos online são contingência",
     drive: {
       clientIdConfigured: Boolean(process.env.GOOGLE_DRIVE_CLIENT_ID),
