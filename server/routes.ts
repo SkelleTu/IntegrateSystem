@@ -3885,37 +3885,58 @@ export async function registerRoutes(
     return true;
   };
 
-  // GET /api/backup/status — info do auto-backup e bancos ativos
-  const { isRemoteEnabled } = await import("./db.js");
-  app.get("/api/backup/status", (req: any, res: any) => {
+  // SQLite/Google Drive is the canonical production database. Neon and Supabase
+  // are asynchronous contingency replicas and must never disable local exports.
+  app.get("/api/backup/status", async (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    res.json({
-      autoBackup: isRemoteEnabled ? { exists: false } : getAutoBackupInfo(),
-      backup: {
-        complete: !isRemoteEnabled,
-        authoritativeSource: neonPool && neonOperational ? "neon-postgresql" : isRemoteEnabled ? "turso" : "sqlite-local",
-        message: neonPool && neonOperational
-          ? "O banco primário é Neon PostgreSQL. O backup remoto verificado ainda não está configurado; snapshots locais não são cópia completa da produção."
-          : isRemoteEnabled
-            ? "O banco primário é Turso. O backup local não é uma cópia completa e a restauração está bloqueada até existir backup remoto verificado."
-            : "O banco primário é SQLite local.",
-      },
-      databases: {
-        primary: neonPool && neonOperational ? "neon-postgresql" : isRemoteEnabled ? "turso" : "sqlite-local",
-        localMirror: false,
-        localTelemetry: true,
-        remote: isRemoteEnabled,
-        authoritativeCount: 1,
-      },
-    });
+    try {
+      const [{ getDatabaseBackupStatus }, { getReplicaSyncStatus }] = await Promise.all([
+        import("./databaseManager"),
+        import("./replicaSync"),
+      ]);
+      const status = await getDatabaseBackupStatus();
+      const durable = Boolean(
+        status.database.connected &&
+        status.backup.configured &&
+        status.backup.lastSuccessAt
+      );
+      res.json({
+        autoBackup: {
+          exists: durable,
+          provider: "google-drive-sqlite",
+          filename: status.backup.lastFileName,
+          lastBackupAt: status.backup.lastSuccessAt,
+        },
+        backup: {
+          complete: durable,
+          authoritativeSource: "sqlite-google-drive",
+          message: durable
+            ? "SQLite é a base principal; checkpoint íntegro confirmado no Google Drive. Neon e Supabase operam como réplicas secundárias."
+            : "SQLite permanece como base principal, mas o último checkpoint durável no Google Drive ainda precisa ser confirmado.",
+          lastError: status.backup.lastError || null,
+        },
+        databases: {
+          primary: "sqlite-google-drive",
+          localMirror: false,
+          localTelemetry: true,
+          remote: Boolean(neonPool),
+          authoritativeCount: 1,
+        },
+        replicas: getReplicaSyncStatus(),
+      });
+    } catch (error: any) {
+      res.status(503).json({
+        complete: false,
+        authoritativeSource: "sqlite-google-drive",
+        message: "Não foi possível verificar o checkpoint do Google Drive.",
+        error: error?.message || String(error),
+      });
+    }
   });
-
-  const remoteBackupUnavailable = { message: neonPool && neonOperational ? "Backup remoto verificado do Neon PostgreSQL ainda não está configurado. Backups locais não são cópias completas da produção." : "Backup remoto Turso ainda não está configurado. Backups locais antigos não são considerados cópias confiáveis da produção." };
 
   // GET /api/backup/export — baixa snapshot JSON completo
   app.get("/api/backup/export", (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     try {
       const snapshot = exportAllDataSync();
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -3933,7 +3954,6 @@ export async function registerRoutes(
   // POST /api/backup/save — salva snapshot nomeado em arquivo
   app.post("/api/backup/save", (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     try {
       const { name } = req.body;
       const filepath = saveBackupToFile(name || undefined);
@@ -3947,7 +3967,6 @@ export async function registerRoutes(
   // GET /api/backup/list — lista backups salvos
   app.get("/api/backup/list", (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.json([]);
     try {
       res.json(listBackups());
     } catch (e: any) {
@@ -3958,7 +3977,6 @@ export async function registerRoutes(
   // GET /api/backup/download/:filename — baixa arquivo de backup específico
   app.get("/api/backup/download/:filename", (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     const { filename } = req.params;
     // segurança: só permite nomes simples sem paths
     if (filename.includes("..") || filename.includes("/")) {
@@ -3974,7 +3992,6 @@ export async function registerRoutes(
   // POST /api/backup/import — restaura a partir de JSON enviado no body
   app.post("/api/backup/import", async (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     try {
       const snapshot = req.body;
       if (!snapshot || typeof snapshot !== "object") {
@@ -3990,7 +4007,6 @@ export async function registerRoutes(
   // POST /api/backup/restore/:filename — restaura a partir de arquivo salvo
   app.post("/api/backup/restore/:filename", async (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     const { filename } = req.params;
     if (filename.includes("..") || filename.includes("/")) {
       return res.status(400).json({ message: "Nome inválido" });
@@ -4006,7 +4022,6 @@ export async function registerRoutes(
   // POST /api/backup/restore-auto — restaura a partir do auto-backup
   app.post("/api/backup/restore-auto", async (req: any, res: any) => {
     if (!requireBackupOwner(req, res)) return;
-    if (isRemoteEnabled) return res.status(409).json(remoteBackupUnavailable);
     try {
       const result = await restoreFromFile("auto-backup");
       res.json({ ok: true, ...result, message: "Auto-backup restaurado com sucesso" });
