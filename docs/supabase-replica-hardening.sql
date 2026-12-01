@@ -59,3 +59,38 @@ DROP FUNCTION IF EXISTS public.aura_system_upsert_replica(jsonb);
 ALTER TABLE public.sqlite_replica_rows ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.sqlite_replica_rows FROM anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sqlite_replica_rows TO service_role;
+
+-- Remove anonymous and general authenticated access from legacy app tables.
+-- Backend service_role remains the only runtime role with table privileges.
+DO $block$
+DECLARE t record;
+BEGIN
+  FOR t IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename IN (
+        'sessions','users','movimentos','documentos','kyc_status','deriv_tokens',
+        'trade_configurations','ai_logs','trade_operations','market_data',
+        'daily_pnl','ai_recovery_strategies','sqlite_replica_rows'
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', t.tablename);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO service_role', t.tablename);
+  END LOOP;
+
+  FOR t IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname = 'integrate_system'
+      AND tablename IN ('_health','sqlite_replica_rows')
+  LOOP
+    EXECUTE format('ALTER TABLE integrate_system.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+    EXECUTE format('REVOKE ALL ON TABLE integrate_system.%I FROM anon, authenticated', t.tablename);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE integrate_system.%I TO service_role', t.tablename);
+  END LOOP;
+END;
+$block$;
+GRANT USAGE ON SCHEMA public, integrate_system TO service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public, integrate_system TO service_role;
