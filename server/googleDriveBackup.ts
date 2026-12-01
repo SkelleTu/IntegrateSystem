@@ -94,22 +94,44 @@ function dateKeySP(date = new Date()): string {
   const p = new Intl.DateTimeFormat("en-CA", {timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date).reduce<Record<string,string>>((a,x)=>{if(x.type!=="literal")a[x.type]=x.value;return a;},{});
   return p.year+"-"+p.month+"-"+p.day;
 }
+function archiveDateKey(name: string): string | null {
+  const iso = /^sqlite-(\d{4})-(\d{2})-(\d{2})\.db$/.exec(name);
+  if (iso) return iso[1] + "-" + iso[2] + "-" + iso[3];
+  const br = /^sqlite-(\d{2})-(\d{2})-(\d{4})\.db$/.exec(name);
+  if (br) return br[3] + "-" + br[2] + "-" + br[1];
+  return null;
+}
+function archiveNameForDate(key: string): string {
+  const [year, month, day] = key.split("-");
+  return "sqlite-" + day + "-" + month + "-" + year + ".db";
+}
+async function renameDriveFile(fileId: string, name: string, token: string) {
+  await driveRequest("/files/" + encodeURIComponent(fileId) + "?fields=id,name", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }, token);
+}
 async function listDailyArchives(token: string) {
   const q = "'" + driveConfig.folderId + "' in parents and name contains 'sqlite-' and trashed = false";
-  const r = await driveRequest("/files?q="+encodeURIComponent(q)+"&pageSize=1000&orderBy=name desc&fields=files(id,name,size,modifiedTime)",{},token);
+  const r = await driveRequest("/files?q="+encodeURIComponent(q)+"&pageSize=1000&fields=files(id,name,size,modifiedTime)",{},token);
   const b:any = await r.json();
-  return ((b.files||[]) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>).filter(f=>/^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(f.name)).sort((a,b)=>b.name.localeCompare(a.name));
+  return ((b.files||[]) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>)
+    .filter(f=>archiveDateKey(f.name) !== null)
+    .sort((a,b)=>(archiveDateKey(b.name) || "").localeCompare(archiveDateKey(a.name) || "") || String(b.modifiedTime || "").localeCompare(String(a.modifiedTime || "")));
 }
 async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
-  const name="sqlite-"+key+".db";
-  const files=await listDailyArchives(token);
-  const matches=files.filter(f=>f.name===name);
+  const name = archiveNameForDate(key);
+  const files = await listDailyArchives(token);
+  const matches = files.filter(f => archiveDateKey(f.name) === key);
+  const target = matches.find(f => f.name === name) || matches[0];
   let result:any;
-  if(matches[0]) {
-    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(matches[0].id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body:buffer});
+  if(target) {
+    if (target.name !== name) await renameDriveFile(target.id, name, token);
+    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(target.id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body:buffer});
     if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
     result=await r.json();
-    for(const duplicate of matches.slice(1)) await driveRequest("/files/"+encodeURIComponent(duplicate.id),{method:"DELETE"},token);
+    for(const duplicate of matches.filter(f => f.id !== target.id)) await driveRequest("/files/"+encodeURIComponent(duplicate.id),{method:"DELETE"},token);
   } else {
     const metadata=JSON.stringify({name,parents:[driveConfig.folderId],mimeType:"application/x-sqlite3"});
     const boundary="aura_daily_"+Date.now().toString(36);
@@ -123,12 +145,30 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
   return result as {id:string;name:string;size?:string;modifiedTime?:string};
 }
 async function enforceDailyRetention(token: string) {
-  const files=await listDailyArchives(token);
-  for(const f of files.slice(DAILY_ARCHIVE_LIMIT)) {
-    await driveRequest("/files/"+encodeURIComponent(f.id),{method:"DELETE"},token);
-    console.log("[GOOGLE DRIVE RETENTION] Arquivo diário removido: "+f.name);
+  const files = await listDailyArchives(token);
+  const unique: Array<{id:string;name:string;size?:string;modifiedTime?:string}> = [];
+  const seenDates = new Set<string>();
+  for (const file of files) {
+    const key = archiveDateKey(file.name);
+    if (!key) continue;
+    if (seenDates.has(key)) {
+      await driveRequest("/files/" + encodeURIComponent(file.id), { method: "DELETE" }, token);
+      continue;
+    }
+    seenDates.add(key);
+    const canonicalName = archiveNameForDate(key);
+    if (file.name !== canonicalName) {
+      await renameDriveFile(file.id, canonicalName, token);
+      file.name = canonicalName;
+    }
+    unique.push(file);
   }
-  dailyArchiveCount=Math.min(files.length,DAILY_ARCHIVE_LIMIT);
+  unique.sort((a,b)=>(archiveDateKey(b.name) || "").localeCompare(archiveDateKey(a.name) || ""));
+  for (const file of unique.slice(DAILY_ARCHIVE_LIMIT)) {
+    await driveRequest("/files/" + encodeURIComponent(file.id), { method: "DELETE" }, token);
+    console.log("[GOOGLE DRIVE RETENTION] Arquivo diário removido: " + file.name);
+  }
+  dailyArchiveCount = Math.min(unique.length, DAILY_ARCHIVE_LIMIT);
 }
 
 async function verifyUploadedSqlite(fileId: string, expected: Buffer, token: string, label: string) {
