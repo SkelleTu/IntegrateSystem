@@ -171,32 +171,6 @@ app.use((req, res, next) => {
   next();
 });
 
-app.post("/api/runtime/event", (req: Request, res: Response) => {
-  const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-  if (!token || !verifyMcpAccessToken(token, "aura.execute")) {
-    return res.status(401).json({ ok: false, error: "Valid MCP aura.execute token required" });
-  }
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  const event = typeof body.event === "string" ? body.event.slice(0, 200) : "renderer-event";
-  const message =
-    typeof body.message === "string" ? body.message.slice(0, 2000) : "Evento recebido do Electron";
-  const data =
-    body.data && typeof body.data === "object"
-      ? body.data
-      : {};
-
-  runtimeEvent(event, message, {
-    phase: "electron",
-    source: "electron",
-    traceId: res.locals.traceId || null,
-    requestId: res.locals.requestId || null,
-    operatorMode: res.locals.operatorMode || null,
-    ...data,
-  });
-
-  res.json({ ok: true });
-});
-
 app.get("/api/runtime/observability", async (req: Request, res: Response) => {
   const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
   if (!token || !verifyMcpAccessToken(token, "aura.read")) {
@@ -337,6 +311,34 @@ export async function initApp() {
       });
     }
     await registerRoutes(httpServer, app);
+
+    // Browser renderer telemetry must run after Passport session middleware.
+    // Electron/MCP clients may alternatively authenticate with a scoped bearer token.
+    app.post("/api/runtime/event", (req: Request, res: Response) => {
+      const token = req.get("authorization")?.match(/^Bearer\\s+(.+)$/i)?.[1]?.trim();
+      const mcpAuthorized = Boolean(token && verifyMcpAccessToken(token, "aura.execute"));
+      const sessionAuthorized =
+        typeof (req as any).isAuthenticated === "function" &&
+        (req as any).isAuthenticated();
+      if (!sessionAuthorized && !mcpAuthorized) {
+        return res.status(401).json({ ok: false, error: "Authenticated session or scoped MCP token required" });
+      }
+
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const event = typeof body.event === "string" ? body.event.slice(0, 200) : "renderer-event";
+      const message = typeof body.message === "string" ? body.message.slice(0, 2000) : "Evento recebido do renderer";
+      const data = body.data && typeof body.data === "object" ? body.data : {};
+      runtimeEvent(event, message, {
+        phase: "renderer",
+        source: sessionAuthorized ? "renderer" : "mcp",
+        userId: sessionAuthorized ? Number((req as any).user?.id) || null : null,
+        traceId: res.locals.traceId || null,
+        requestId: res.locals.requestId || null,
+        operatorMode: res.locals.operatorMode || null,
+        ...data,
+      });
+      res.json({ ok: true });
+    });
     registerCreditInternalRoutes(app);
 
     // OAuth do MCP é registrado depois das sessões/Passport para que uma sessão
