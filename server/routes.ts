@@ -180,7 +180,7 @@ async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> 
 }
 
 import { eq, desc, asc, and, isNull, gte, lte, or } from "drizzle-orm";
-import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational } from "./db";
+import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational, lastRestoredDriveCheckpointAt } from "./db";
 import { insertFiscalSettingsSchema } from "../shared/schema";
 import { getGoogleDriveBackupStatus } from "./googleDriveBackup";
 import {
@@ -702,18 +702,25 @@ export async function registerRoutes(
       }
     }
     const driveBackup = getGoogleDriveBackupStatus();
-    const checkpointAgeMs = driveBackup.lastSuccessfulBackupAt
-      ? Date.now() - driveBackup.lastSuccessfulBackupAt
+    // A verified restore is itself proof of a durable Drive checkpoint. Keep that
+    // timestamp until a newer periodic/manual backup supersedes it.
+    const checkpointCandidates = [
+      driveBackup.lastSuccessfulBackupAt,
+      lastRestoredDriveCheckpointAt,
+    ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    const lastSuccessfulBackupAt = checkpointCandidates.length
+      ? Math.max(...checkpointCandidates)
       : null;
-    // SQLite is the canonical working database; Google Drive is its durable checkpoint.
-    // Report healthy only after an actual successful backup, not merely configured secrets.
+    const checkpointAgeMs = lastSuccessfulBackupAt !== null
+      ? Math.max(0, Date.now() - lastSuccessfulBackupAt)
+      : null;
     if (driveBackup.available && checkpointAgeMs !== null && checkpointAgeMs <= 120000) {
       return res.json({
         status: "online",
         provider: "google-drive-sqlite",
         durable: true,
         workingDatabase: "sqlite-memory",
-        lastSuccessfulBackupAt: driveBackup.lastSuccessfulBackupAt,
+        lastSuccessfulBackupAt,
         checkpointAgeMs,
         lastError: null,
         message: "SQLite principal ativo; checkpoint íntegro confirmado no Google Drive.",
