@@ -48,7 +48,9 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   if (!listResponse.ok) throw new Error("[DB FATAL] Listagem do Google Drive falhou (HTTP " + listResponse.status + ").");
   const files = (((await listResponse.json()) as any).files || []) as Array<{id:string;name:string;size?:string;modifiedTime?:string}>;
   const validFiles = files.filter(file =>
-    file.name === "sqlite-backup.db" || /^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(file.name)
+    file.name === "sqlite-backup.db" ||
+    /^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(file.name) ||
+    /^sqlite-\d{2}-\d{2}-\d{4}\.db$/.test(file.name)
   );
   // Canonical and dated archives are peers: the newest successful Drive write wins.
   // The canonical filename may be older than today's archive after an interrupted upload.
