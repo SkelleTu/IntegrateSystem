@@ -262,9 +262,7 @@ async function mirrorLegacySnapshot(snapshot: Record<string, any[]>) {
 }
 
 async function restoreSqlDump(sqlText: string, sourceLabel = "import") {
-  if (dbRemote) {
-    throw new Error("Restauração bloqueada: o banco primário é Turso. Este dump foi concebido para SQLite local e não pode substituir dados remotos.");
-  }
+  // SQLite in memory is the canonical working database; Drive receives the next durable checkpoint.
   const incoming = await databaseFromSql(sqlText);
   const comparison = compareDatabases(localSqlite, incoming);
 
@@ -296,27 +294,27 @@ async function restoreSqlDump(sqlText: string, sourceLabel = "import") {
 }
 
 export function exportAllDataSync(): Record<string, any[]> {
-  if (dbRemote) {
-    throw new Error("Backup bloqueado: o banco remoto é a fonte oficial e este exportador lê apenas o SQLite local. Nenhum backup completo foi criado.");
-  }
+  const tables = getUserTables(localSqlite);
   const snapshot: Record<string, any[]> = {
-    _meta: { version: "2.1", exportedAt: new Date().toISOString(), exportedBy: "Aura System Backup", source: "sqlite-local", complete: true } as any,
+    _meta: {
+      version: "2.2",
+      exportedAt: new Date().toISOString(),
+      exportedBy: "Aura System Backup",
+      source: "sqlite-google-drive",
+      complete: true,
+      tableCount: tables.length,
+    } as any,
   };
-  for (const table of LEGACY_TABLES) {
-    try {
-      snapshot[table] = queryAll(localSqlite, `SELECT * FROM ${table}`);
-    } catch (e: any) {
-      console.warn(`[BACKUP] Tabela '${table}' pulada: ${e.message}`);
-      snapshot[table] = [];
-    }
+  for (const table of tables) {
+    const safeTable = table.replace(/"/g, '""');
+    // Fail closed instead of labeling a partial export as a complete production backup.
+    snapshot[table] = queryAll(localSqlite, `SELECT * FROM "${safeTable}"`);
   }
   return snapshot;
 }
 
 export function saveBackupToFile(name?: string): string {
-  if (dbRemote) {
-    throw new Error("Backup bloqueado: o banco remoto é o banco primário e o backup remoto ainda não foi implementado. Nenhum arquivo local será apresentado como backup de produção.");
-  }
+  // Explicit local snapshots are exports of the canonical SQLite database, not a remote-primary fallback.
   ensureBackupDir();
   const sourceName = name || "backup";
   const isSql = sourceName.startsWith("__SQL__");
@@ -392,16 +390,14 @@ export function listBackups(): Array<{ filename: string; name: string; createdAt
 }
 
 export async function importDataFromSnapshot(snapshot: Record<string, any[]> & { _sql?: string }): Promise<any> {
-  if (dbRemote) {
-    throw new Error("Importação bloqueada: o banco remoto é o banco primário. Restauração remota segura ainda não está implementada.");
-  }
   if (typeof snapshot?._sql === "string") return restoreSqlDump(snapshot._sql, "loaded");
 
   const errors: string[] = [];
   let tablesRestored = 0;
   let rowsRestored = 0;
+  const availableTables = getUserTables(localSqlite);
 
-  for (const table of LEGACY_TABLES) {
+  for (const table of availableTables) {
     const rows = snapshot[table];
     if (!rows || rows.length === 0) continue;
     try {
