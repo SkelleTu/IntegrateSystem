@@ -1047,7 +1047,7 @@ export async function registerRoutes(
       if (currentSlug.length >= 3 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(currentSlug)) continue;
       const canonical = String(enterprise.name || "")
         .normalize("NFD")
-        .replace(/\\p{Diacritic}/gu, "")
+        .replace(/\p{Diacritic}/gu, "")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "");
@@ -1075,7 +1075,7 @@ export async function registerRoutes(
       const normalizedName = name.trim();
       const baseSlug = normalizedName
         .normalize("NFD")
-        .replace(/\\p{Diacritic}/gu, "")
+        .replace(/\p{Diacritic}/gu, "")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "");
