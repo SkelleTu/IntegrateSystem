@@ -1040,6 +1040,26 @@ export async function registerRoutes(
   app.get("/api/my-enterprises", isAuthenticated, async (req, res) => {
     const user = req.user as any;
     const list = await storage.getEnterprisesByOwner(user.id);
+
+    // Repair legacy slugs created by the previously over-escaped regex.
+    for (const enterprise of list) {
+      const currentSlug = String(enterprise.slug || "");
+      if (currentSlug.length >= 3 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(currentSlug)) continue;
+      const canonical = String(enterprise.name || "")
+        .normalize("NFD")
+        .replace(/\\p{Diacritic}/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (!canonical) continue;
+      const conflict = await storage.getEnterpriseBySlug(canonical);
+      const repairedSlug = conflict && conflict.id !== enterprise.id
+        ? canonical + "-" + enterprise.id
+        : canonical;
+      await storage.updateEnterprise(enterprise.id, { slug: repairedSlug });
+      enterprise.slug = repairedSlug;
+    }
+
     res.json(list);
   });
 
@@ -1053,9 +1073,12 @@ export async function registerRoutes(
       }
 
       const normalizedName = name.trim();
-      const baseSlug = normalizedName.toLowerCase()
-        .normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
-        .replace(/[^\\w\\s-]/g, "").replace(/\\s+/g, "-");
+      const baseSlug = normalizedName
+        .normalize("NFD")
+        .replace(/\\p{Diacritic}/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
 
       const enterprise = await storage.createAndActivateEnterprise(user.id, {
         ownerId: user.id,
