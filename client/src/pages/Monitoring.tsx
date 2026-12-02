@@ -44,8 +44,8 @@ export default function Monitoring() {
                         <div>
                           <p className="font-black text-white uppercase">{session.username}</p>
                           <div className="flex items-center gap-3 text-[10px] font-bold text-zinc-500 uppercase mt-1">
-                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {format(new Date(session.createdAt), "dd MMM yyyy", { locale: ptBR })}</span>
-                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {format(new Date(session.createdAt), "HH:mm:ss")}</span>
+                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), "dd MMM yyyy", { locale: ptBR }) : "Data não registrada"}</span>
+                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), "HH:mm:ss") : "—"}</span>
                           </div>
                         </div>
                       </div>
@@ -65,7 +65,7 @@ export default function Monitoring() {
             <CardContent className="space-y-4">
               <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                 <span className="text-[10px] font-black uppercase text-zinc-500">Acessos Hoje</span>
-                <span className="text-2xl font-black text-white">{sessions.filter((s:any) => new Date(s.createdAt).toDateString() === new Date().toDateString()).length}</span>
+                <span className="text-2xl font-black text-white">{sessions.filter((s:any) => s.createdAt && new Date(s.createdAt).toDateString() === new Date().toDateString()).length}</span>
               </div>
               <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                 <span className="text-[10px] font-black uppercase text-zinc-500">Usuários Ativos</span>
