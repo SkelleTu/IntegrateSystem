@@ -212,10 +212,12 @@ export async function restoreVerifiedMasterPasswordFromDriveArchives(
 
       const stored = String(historicalAccount[0] || "");
       const [hashHex, salt] = stored.split(".");
-      if (!/^[0-9a-f]{128}$/i.test(hashHex || "") || !/^[0-9a-f]{32}$/i.test(salt || "")) continue;
+      // Only the newest prior checkpoint is eligible. Never fall back to older
+      // password hashes, which could resurrect a password intentionally changed later.
+      if (!/^[0-9a-f]{128}$/i.test(hashHex || "") || !/^[0-9a-f]{32}$/i.test(salt || "")) return false;
 
       const derived = await scryptAsync(suppliedPassword, salt, 64) as Buffer;
-      if (derived.toString("hex").toLowerCase() !== hashHex.toLowerCase()) continue;
+      if (derived.toString("hex").toLowerCase() !== hashHex.toLowerCase()) return false;
 
       localSqlite.run("UPDATE users SET password = ? WHERE id = ?", [stored, Number(currentAccount[0])]);
       const verification = localSqlite.exec(
