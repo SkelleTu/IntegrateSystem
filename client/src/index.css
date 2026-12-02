@@ -379,3 +379,26 @@
     padding: 12px !important;
   }
 }
+
+
+/* Modo Desempenho: interrompe animações, pulsos, brilhos e efeitos caros em dispositivos móveis. */
+.aura-performance-mode *,
+.aura-performance-mode *::before,
+.aura-performance-mode *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+  will-change: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.aura-performance-mode [style*="animation"],
+.aura-performance-mode [style*="transition"] {
+  animation: none !important;
+  transition: none !important;
+}
+
+.aura-performance-mode {
+  background-attachment: scroll !important;
+}
