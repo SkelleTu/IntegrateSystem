@@ -184,9 +184,9 @@ async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> 
 }
 
 import { eq, desc, asc, and, isNull, gte, lte, or } from "drizzle-orm";
-import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational, neonSessionStoreReady, lastRestoredDriveCheckpointAt, restoreVerifiedMasterPasswordFromDriveArchives } from "./db";
+import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational, neonSessionStoreReady, lastRestoredDriveCheckpointAt } from "./db";
 import { insertFiscalSettingsSchema } from "../shared/schema";
-import { getGoogleDriveBackupStatus, backupSqliteToGoogleDrive } from "./googleDriveBackup";
+import { getGoogleDriveBackupStatus } from "./googleDriveBackup";
 import {
   tickets, users, fiscalSettings,
   products, batches, batchLogs, cashRegisters, sales, saleItems, payments, transactions
@@ -536,26 +536,7 @@ export async function registerRoutes(
           if (control.rows[0]?.status === "suspended") return done(null, false, { message: "ACCOUNT_SUSPENDED" });
         }
 
-        let isValid = await comparePassword(user.password, password);
-        if (!isValid && isMasterAccount(user) &&
-          allowPublicAction("master-archive-recovery:" + normalizedUsername.toLowerCase(), 1, 10 * 60 * 1000)) {
-          try {
-            const recovered = await restoreVerifiedMasterPasswordFromDriveArchives(normalizedUsername, password);
-            if (recovered) {
-              const refreshedUser = await getAuthoritativeUserById(Number(user.id));
-              if (refreshedUser) user = refreshedUser;
-              isValid = await comparePassword(String(user.password || ""), password);
-              if (isValid) {
-                const backupId = await backupSqliteToGoogleDrive();
-                console.log(backupId
-                  ? "[AUTH] Verified master credential checkpoint was durably synchronized to Google Drive."
-                  : "[AUTH] Verified master credential restored in memory; Google Drive sync will retry.");
-              }
-            }
-          } catch (recoveryError: any) {
-            console.warn("[AUTH] Historical master credential verification unavailable:", recoveryError?.message || String(recoveryError));
-          }
-        }
+        const isValid = await comparePassword(user.password, password);
 
         console.log("[AUTH] subordinate/master credential check", {
           userId: Number(user.id),

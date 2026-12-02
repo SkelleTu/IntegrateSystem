@@ -178,8 +178,8 @@ export async function restoreVerifiedMasterPasswordFromDriveArchives(
 
   const files = (((await listResponse.json()) as any).files || []) as Array<{ id: string; name: string }>;
   const archives = files.filter((file) =>
-    /^sqlite-\\d{4}-\\d{2}-\\d{2}\\.db$/.test(file.name) ||
-    /^sqlite-\\d{2}-\\d{2}-\\d{4}\\.db$/.test(file.name)
+    /^sqlite-\d{4}-\d{2}-\d{2}\.db$/.test(file.name) ||
+    /^sqlite-\d{2}-\d{2}-\d{4}\.db$/.test(file.name)
   ).filter((file) => file.name !== lastRestoredDriveFileName);
 
   if (!archives.length) return false;
@@ -197,7 +197,7 @@ export async function restoreVerifiedMasterPasswordFromDriveArchives(
       );
       if (!download.ok) continue;
       const bytes = Buffer.from(await download.arrayBuffer());
-      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") continue;
+      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") continue;
 
       historicalDb = new SQL.Database(bytes);
       const integrity = historicalDb.exec("PRAGMA quick_check");
