@@ -126,6 +126,119 @@ export function persistLocalSqlite() {
 }
 export const dbLocal = drizzle(localSqlite, { schema });
 
+/**
+ * Recover a master credential only when the supplied password proves it matches
+ * a previously verified Google Drive SQLite checkpoint. The live database is
+ * updated in place; no business records are restored or rolled back.
+ */
+export async function restoreVerifiedMasterPasswordFromDriveArchives(
+  username: string,
+  suppliedPassword: string,
+): Promise<boolean> {
+  const normalizedUsername = String(username || "").trim();
+  if (!normalizedUsername || !suppliedPassword) return false;
+
+  const currentAccountResult = localSqlite.exec(
+    "SELECT id, role FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(?)) LIMIT 1",
+    [normalizedUsername],
+  );
+  const currentAccount = currentAccountResult[0]?.values?.[0];
+  if (!currentAccount || String(currentAccount[1] || "").trim().toLowerCase() !== "owner") return false;
+
+  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
+  const folderId = process.env.GOOGLE_DRIVE_BACKUP_FOLDER_ID?.trim();
+  if (!clientId || !refreshToken || !folderId) return false;
+
+  const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      ...(clientSecret ? { client_secret: clientSecret } : {}),
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const tokenBody: any = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !tokenBody.access_token) {
+    throw new Error("OAuth Google Drive indisponível para validar checkpoints anteriores.");
+  }
+
+  const escapedFolder = folderId.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const query = "'" + escapedFolder + "' in parents and trashed = false and name contains 'sqlite-'";
+  const listResponse = await fetch(
+    "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(query) +
+    "&pageSize=100&orderBy=modifiedTime%20desc&fields=files(id,name,size,modifiedTime)",
+    { headers: { Authorization: "Bearer " + String(tokenBody.access_token) }, signal: AbortSignal.timeout(15000) },
+  );
+  if (!listResponse.ok) throw new Error("Não foi possível consultar os checkpoints SQLite do Google Drive.");
+
+  const files = (((await listResponse.json()) as any).files || []) as Array<{ id: string; name: string }>;
+  const archives = files.filter((file) =>
+    /^sqlite-\\d{4}-\\d{2}-\\d{2}\\.db$/.test(file.name) ||
+    /^sqlite-\\d{2}-\\d{2}-\\d{4}\\.db$/.test(file.name)
+  ).filter((file) => file.name !== lastRestoredDriveFileName);
+
+  if (!archives.length) return false;
+
+  const { scrypt } = await import("node:crypto");
+  const { promisify } = await import("node:util");
+  const scryptAsync = promisify(scrypt);
+
+  for (const archive of archives) {
+    let historicalDb: any = null;
+    try {
+      const download = await fetch(
+        "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(archive.id) + "?alt=media",
+        { headers: { Authorization: "Bearer " + String(tokenBody.access_token) }, signal: AbortSignal.timeout(30000) },
+      );
+      if (!download.ok) continue;
+      const bytes = Buffer.from(await download.arrayBuffer());
+      if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\\u0000") continue;
+
+      historicalDb = new SQL.Database(bytes);
+      const integrity = historicalDb.exec("PRAGMA quick_check");
+      if (String(integrity[0]?.values?.[0]?.[0] || "") !== "ok") continue;
+
+      const historicalResult = historicalDb.exec(
+        "SELECT password, role FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(?)) LIMIT 1",
+        [normalizedUsername],
+      );
+      const historicalAccount = historicalResult[0]?.values?.[0];
+      if (!historicalAccount || String(historicalAccount[1] || "").trim().toLowerCase() !== "owner") continue;
+
+      const stored = String(historicalAccount[0] || "");
+      const [hashHex, salt] = stored.split(".");
+      if (!/^[0-9a-f]{128}$/i.test(hashHex || "") || !/^[0-9a-f]{32}$/i.test(salt || "")) continue;
+
+      const derived = await scryptAsync(suppliedPassword, salt, 64) as Buffer;
+      if (derived.toString("hex").toLowerCase() !== hashHex.toLowerCase()) continue;
+
+      localSqlite.run("UPDATE users SET password = ? WHERE id = ?", [stored, Number(currentAccount[0])]);
+      const verification = localSqlite.exec(
+        "SELECT password FROM users WHERE id = ? LIMIT 1",
+        [Number(currentAccount[0])],
+      );
+      if (String(verification[0]?.values?.[0]?.[0] || "") !== stored) {
+        throw new Error("A restauração pontual da credencial master não pôde ser verificada.");
+      }
+
+      console.log("[AUTH] Master credential restored from a verified prior Drive checkpoint:", archive.name);
+      return true;
+    } catch (error: any) {
+      console.warn("[AUTH] Prior master checkpoint skipped:", archive.name, error?.message || String(error));
+    } finally {
+      historicalDb?.close();
+    }
+  }
+
+  return false;
+}
+
+
 async function applyOneTimeMasterCredentialRecovery() {
   let recoveryPassword = String(process.env.AURA_MASTER_RECOVERY_PASSWORD || "");
   const recoveryUsername = String(process.env.AURA_MASTER_RECOVERY_USERNAME || "Orquideas").trim();
