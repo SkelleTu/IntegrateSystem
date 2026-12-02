@@ -301,7 +301,11 @@ export async function initApp() {
         reason: creditSchemaError?.code || "schema-bootstrap-failed",
       });
     }
-    // Canonical SQLite feature routes are registered before legacy PostgreSQL feature routes.\n    // The legacy handlers remain as compatibility fallback but never override the SQLite authority.\n    registerAccountBranchesSqliteRoutes(app);\n    registerMarketingSqliteRoutes(app);\n    await registerRoutes(httpServer, app);
+    // Canonical SQLite feature routes are registered before legacy PostgreSQL feature routes.
+    // The legacy handlers remain as compatibility fallback but never override the SQLite authority.
+    registerAccountBranchesSqliteRoutes(app);
+    registerMarketingSqliteRoutes(app);
+    await registerRoutes(httpServer, app);
 
     // Browser renderer telemetry must run after Passport session middleware.
     // Electron/MCP clients may alternatively authenticate with a scoped bearer token.
