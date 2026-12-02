@@ -1433,7 +1433,7 @@ export class DatabaseStorage implements IStorage {
 
   // User Sessions
   async logUserSession(data: { userId: number; type: string; ipAddress?: string; userAgent?: string }): Promise<UserSession> {
-    const [session] = await db.insert(userSessions).values(data).returning();
+    const [session] = await db.insert(userSessions).values({ ...data, createdAt: new Date() }).returning();
     return session;
   }
 
