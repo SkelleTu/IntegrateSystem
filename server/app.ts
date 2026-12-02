@@ -24,6 +24,9 @@ import { registerAuraDirectMcp } from "./direct-mcp";
 import { registerMcpCompatibilityController, runMcpCompatibilityCheck } from "./mcp-compatibility-controller";
 import { getRuntimeObservability } from "./runtime-observability";
 import { registerCreditInternalRoutes, ensureCreditInternalSchema } from "./credit-internal";
+import { registerCreditInternalSqliteRoutes } from "./credit-internal-sqlite";
+import { registerAccountBranchesSqliteRoutes } from "./account-branches-sqlite";
+import { registerMarketingSqliteRoutes } from "./marketing-sqlite";
 import { getDatabaseBackupStatus, getDatabaseBackupConfig } from "./databaseManager";
 import { startReplicaSyncScheduler, getReplicaSyncStatus } from "./replicaSync";
 
@@ -298,7 +301,7 @@ export async function initApp() {
         reason: creditSchemaError?.code || "schema-bootstrap-failed",
       });
     }
-    await registerRoutes(httpServer, app);
+    // Canonical SQLite feature routes are registered before legacy PostgreSQL feature routes.\n    // The legacy handlers remain as compatibility fallback but never override the SQLite authority.\n    registerAccountBranchesSqliteRoutes(app);\n    registerMarketingSqliteRoutes(app);\n    await registerRoutes(httpServer, app);
 
     // Browser renderer telemetry must run after Passport session middleware.
     // Electron/MCP clients may alternatively authenticate with a scoped bearer token.
@@ -350,7 +353,7 @@ export async function initApp() {
       }));
     });
 
-    registerCreditInternalRoutes(app);
+    registerCreditInternalSqliteRoutes(app);
 
     // OAuth do MCP é registrado depois das sessões/Passport para que uma sessão
     // mestre já autenticada possa autorizar o ChatGPT sem pedir usuário e senha novamente.
