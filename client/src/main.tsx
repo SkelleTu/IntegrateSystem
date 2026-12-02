@@ -26,6 +26,9 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
     try {
       const target = new URL(message.target);
       if (target.protocol !== "https:") return;
+      target.pathname = window.location.pathname;
+      target.search = window.location.search;
+      target.hash = window.location.hash;
       target.searchParams.set(message.marker || "__aura_failover", "1");
       if (target.origin !== window.location.origin) {
         window.location.replace(target.toString());
