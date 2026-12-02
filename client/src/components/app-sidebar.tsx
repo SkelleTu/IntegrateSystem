@@ -209,7 +209,15 @@ export function AppSidebar({ side = "right" }: { side?: "left" | "right" }) {
     },
     onSuccess: () => {
       queryClient.setQueryData(["/api/user"], null);
-      setLocation("/");
+      queryClient.clear();
+      setLocation("/login");
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Falha ao sair",
+        description: error?.message || "Não foi possível encerrar a sessão. Tente novamente.",
+        variant: "destructive",
+      });
     },
   });
 
