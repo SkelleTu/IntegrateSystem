@@ -8,10 +8,13 @@ const FAILOVER_TARGETS = {
     "https://integrated-system-gzyu.onrender.com",
 };
 
-function isServiceUnavailable(response) {
-  return [402, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527].includes(
-    response.status,
-  );
+function isRenderSuspension(response) {
+  // Application-level HTTP 503 responses (for example, a module dependency
+  // being unavailable) must not switch workspaces. Only Render's own router
+  // suspension response is authoritative for an origin-level failover.
+  if (response.status !== 503) return false;
+  const routing = response.headers.get("x-render-routing") || "";
+  return /suspend/i.test(routing);
 }
 
 async function isFailoverAttempt(requestUrl, clientId) {
@@ -67,7 +70,7 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       try {
         const response = await fetch(event.request);
-        if (!targetOrigin || !isServiceUnavailable(response)) return response;
+        if (!targetOrigin || !isRenderSuspension(response)) return response;
         if (await isFailoverAttempt(requestUrl, event.clientId)) return response;
 
         if (event.request.mode === "navigate") {
