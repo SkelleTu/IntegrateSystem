@@ -546,10 +546,15 @@ export async function registerRoutes(
               if (refreshedUser) user = refreshedUser;
               isValid = await comparePassword(String(user.password || ""), password);
               if (isValid) {
-                const backupId = await backupSqliteToGoogleDrive();
-                console.log(backupId
-                  ? "[AUTH] Verified master credential checkpoint was durably synchronized to Google Drive."
-                  : "[AUTH] Verified master credential restored in memory; Google Drive sync will retry.");
+                // Do not block authentication on a large Google Drive backup.
+                // The credential has already been verified and persisted in canonical SQLite.
+                void backupSqliteToGoogleDrive().then((backupId) => {
+                  console.log(backupId
+                    ? "[AUTH] Verified master credential checkpoint synchronized to Google Drive asynchronously."
+                    : "[AUTH] Verified master credential restored; Google Drive sync will retry.");
+                }).catch((backupError: any) => {
+                  console.warn("[AUTH] Post-login Google Drive credential sync deferred:", backupError?.message || String(backupError));
+                });
               }
             }
           } catch (recoveryError: any) {
