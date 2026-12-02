@@ -43,7 +43,7 @@ export function Navbar() {
   const navScrollRef = useRef<HTMLDivElement | null>(null);
   const dragState = useRef({ active: false, startX: 0, startScrollLeft: 0, moved: false });
 
-  const performanceStorageKey = `aura:performance-mode:${String(user?.id ?? user?.userId ?? user?.username ?? "anonymous").trim().toLowerCase()}`;
+  const performanceStorageKey = `aura:performance-mode:${String(user?.id ?? user?.username ?? "anonymous").trim().toLowerCase()}`;
   const [performanceMode, setPerformanceMode] = useState(false);
 
   useEffect(() => {
