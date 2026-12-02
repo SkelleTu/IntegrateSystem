@@ -40,7 +40,7 @@ function createSnapshot(): ReplicaRow[] {
     const table = String(item[0]);
     const safe = quote(table);
     const info = localSqlite.exec("PRAGMA table_info(" + safe + ")");
-    const metadata = (info[0]?.values || []).map((row: any[]) => ({
+    const metadata: Array<{ name: string; primaryKeyOrder: number }> = (info[0]?.values || []).map((row: any[]) => ({
       name: String(row[1]),
       primaryKeyOrder: Number(row[5] || 0),
     }));
@@ -64,7 +64,7 @@ function createSnapshot(): ReplicaRow[] {
       "* FROM " + safe
     );
     if (!result[0]) continue;
-    const columns = result[0].columns.map(String);
+    const columns: string[] = result[0].columns.map((column: unknown) => String(column));
     for (const row of result[0].values) {
       const payload: Record<string, any> = {};
       columns.forEach((column, index) => {

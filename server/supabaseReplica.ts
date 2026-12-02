@@ -33,7 +33,7 @@ export async function publishSqliteSnapshot() {
     const result = localSqlite.exec(`SELECT * FROM "${table.replace(/"/g, '""')}"`);
     if (!result[0]) continue;
     tables++;
-    const columns = result[0].columns.map(String);
+    const columns: string[] = result[0].columns.map((column: unknown) => String(column));
     for (const row of result[0].values) {
       const payload: Record<string, any> = {};
       columns.forEach((c, i) => { const v = row[i]; payload[c] = v instanceof Uint8Array ? Array.from(v) : v; });
@@ -63,7 +63,7 @@ export async function hydrateSqliteFromSupabaseReplica() {
     const info = localSqlite.exec(`PRAGMA table_info("${table.replace(/"/g, '""')}")`);
     if (!info[0]?.values?.length) continue;
     tables++;
-    const columns = info[0].values.map((r: any[]) => String(r[1]));
+    const columns: string[] = info[0].values.map((r: any[]) => String(r[1]));
     localSqlite.exec(`DELETE FROM "${table.replace(/"/g, '""')}"`);
     const quoted = columns.map(c => `"${c.replace(/"/g, '""')}"`).join(",");
     const stmt = localSqlite.prepare(`INSERT INTO "${table.replace(/"/g, '""')}" (${quoted}) VALUES (${columns.map(() => "?").join(",")})`);

@@ -480,9 +480,11 @@ export async function multiWrite<T>(
     console.warn(`[DB FAILOVER] Banco remoto indisponível; SQLite local assumiu o atendimento e preservou a operação. ${details}`);
   }
 
-  const firstSuccess = results.find((result): result is PromiseFulfilledResult<T> => result.status === "fulfilled");
-  if (!firstSuccess) throw new Error("Nenhum banco de dados conseguiu concluir a operação.");
-  return firstSuccess.value;
+  const firstSuccess = results.find((result) => result.status === "fulfilled");
+  if (!firstSuccess || firstSuccess.status !== "fulfilled") {
+    throw new Error("Nenhum banco de dados conseguiu concluir a operação.");
+  }
+  return firstSuccess.value as T;
 }
 
 // ─── 6. Setup / auto-migração das tabelas ────────────────────────────────────

@@ -128,7 +128,7 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
   let result:any;
   if(target) {
     if (target.name !== name) await renameDriveFile(target.id, name, token);
-    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(target.id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body:buffer});
+    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(target.id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body: buffer as unknown as BodyInit });
     if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
     result=await r.json();
     for(const duplicate of matches.filter(f => f.id !== target.id)) await driveRequest("/files/"+encodeURIComponent(duplicate.id),{method:"DELETE"},token);
@@ -211,7 +211,7 @@ async function uploadSqliteBackup(buffer: Buffer, token: string) {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buffer.byteLength),
         },
-        body: buffer,
+        body: buffer as unknown as BodyInit,
       },
     );
     if (!response.ok) {
