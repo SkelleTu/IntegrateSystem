@@ -5,7 +5,7 @@ type Row = { sess: string; expire: number };
 const rows = new Map<string, Row>();
 const pool = {
   async query(sql: string, values: any[] = []) {
-    if (sql.startsWith("INSERT INTO aura_sessions")) {
+    if (sql.startsWith("INSERT INTO") && sql.includes("aura_sessions")) {
       rows.set(String(values[0]), { sess: String(values[1]), expire: Number(values[2]) });
       return { rows: [] };
     }
@@ -16,12 +16,12 @@ const pool = {
       const row = rows.get(String(values[0]));
       return { rows: row ? [{ ...row }] : [] };
     }
-    if (sql.startsWith("UPDATE aura_sessions")) {
+    if (sql.startsWith("UPDATE") && sql.includes("aura_sessions")) {
       const row = rows.get(String(values[2]));
       if (row) rows.set(String(values[2]), { sess: String(values[0]), expire: Number(values[1]) });
       return { rows: [] };
     }
-    if (sql.startsWith("DELETE FROM aura_sessions")) {
+    if (sql.startsWith("DELETE FROM") && sql.includes("aura_sessions")) {
       if (sql.includes("expire <=")) {
         for (const [sid, row] of rows) if (row.expire <= Number(values[0])) rows.delete(sid);
       } else rows.delete(String(values[0]));
