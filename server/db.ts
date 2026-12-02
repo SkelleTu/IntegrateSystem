@@ -1278,6 +1278,36 @@ export async function setupDatabase() {
       CREATE INDEX IF NOT EXISTS runtime_events_session_sequence_idx
         ON public.runtime_events(session_id, sequence);
     `);
+    // Preserve still-valid sessions created by the previous SQLite-backed version.
+    // INSERT ... DO NOTHING prevents an older Drive checkpoint from overwriting a newer
+    // session already present in the shared store.
+    const sqliteSessionRows = localSqlite.exec(
+      "SELECT sid, sess, expire FROM aura_sessions WHERE expire > ?",
+      [Date.now()],
+    );
+    let migratedSessionCount = 0;
+    for (const row of sqliteSessionRows[0]?.values || []) {
+      const sid = String(row[0] || "");
+      const rawSession = String(row[1] || "");
+      const expiresAt = Number(row[2]);
+      if (!sid || !rawSession || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) continue;
+      try {
+        const parsedSession = JSON.parse(rawSession);
+        const sessionUserId = Number(parsedSession?.passport?.user);
+        if (!Number.isSafeInteger(sessionUserId) || sessionUserId <= 0) continue;
+        await neonPool.query(
+          "INSERT INTO public.aura_sessions (sid, sess, expire) VALUES ($1, $2, $3) ON CONFLICT (sid) DO NOTHING",
+          [sid, rawSession, expiresAt],
+        );
+        migratedSessionCount += 1;
+      } catch (sessionMigrationError: any) {
+        console.warn("[SESSION] Previous SQLite session skipped during migration:", sessionMigrationError?.message || String(sessionMigrationError));
+      }
+    }
+    if (migratedSessionCount) {
+      console.log("[SESSION] Existing active SQLite sessions migrated to shared Neon storage:", migratedSessionCount);
+    }
+
     await ensureAuditTriggers();
     await neonPool.query(`
       CREATE TABLE IF NOT EXISTS audit_events (
