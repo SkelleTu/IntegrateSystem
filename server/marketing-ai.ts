@@ -12,7 +12,7 @@ const DEFAULTS = {
   openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
 };
 function env(name: string, fallback = ""): string { return String(process.env[name] || fallback).trim(); }
-function providerConfigs(): ProviderConfig[] {
+export function providerConfigs(): ProviderConfig[] {
   const hfKey = env("HF_TOKEN") || env("HUGGINGFACE_API_KEY");
   const kiloKey = env("KILO_API_KEY");
   const openaiKey = env("OPENAI_API_KEY");
@@ -40,7 +40,7 @@ function providerConfigs(): ProviderConfig[] {
     { id: "compatible", name: env("AURA_AI_COMPAT_NAME", "API OpenAI-compatible personalizada"), baseUrl: compatibleUrl, apiKey: compatibleKey, model: env("AURA_AI_COMPAT_MODEL"), configured: Boolean(compatibleUrl && compatibleKey), free: false },
   ];
 }
-function confidentialApproved(provider: ProviderConfig, model = provider.model): boolean {
+export function confidentialApproved(provider: ProviderConfig, model = provider.model): boolean {
   const approvedProviders = new Set(env("AURA_AI_CONFIDENTIAL_PROVIDERS").split(",").map(v => v.trim().toLowerCase()).filter(Boolean));
   if (provider.id === "kilo") {
     const approvedModels = new Set(env("KILO_CONFIDENTIAL_ALLOWED_MODELS").split(",").map(v => v.trim()).filter(Boolean));
@@ -52,7 +52,7 @@ function safeProvider(provider: ProviderConfig) {
   return { id: provider.id, name: provider.name, configured: provider.configured, free: provider.free, anonymousFree: Boolean(provider.anonymousFree), baseUrl: provider.baseUrl, defaultModel: provider.model, confidentialEligible: confidentialApproved(provider), privacyWarning: provider.privacyWarning || null };
 }
 type DataRisk = "public" | "internal" | "confidential";
-function classifyDataRisk(value: string): DataRisk {
+export function classifyDataRisk(value: string): DataRisk {
   const t = value.toLowerCase();
   const confidential = [
     /\b(cpf|cnpj|rg|passaporte|data de nascimento|endereço residencial|telefone pessoal|e-?mail pessoal|senha|password|token|api[_ -]?key|secret|chave privada|private key|dados bancários|conta bancária|cartão de crédito|número do cartão|cvv|pix|dados de clientes|lista de clientes|leads identificados|confidencial|sigiloso|não divulgar|salário|folha de pagamento|faturamento|receita|lucro|margem|custo|despesa|fluxo de caixa|saldo|contas a pagar|contas a receber|contrato confidencial)\b/i,
@@ -66,7 +66,7 @@ function classifyDataRisk(value: string): DataRisk {
   if (/\b(interno|estratégia interna|planejamento interno|não público|rascunho interno|uso interno)\b/i.test(t)) return "internal";
   return "public";
 }
-function redactSensitiveIdentifiers(value: string): string {
+export function redactSensitiveIdentifiers(value: string): string {
   return value
     .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, "[CPF REDIGIDO]")
     .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, "[CNPJ REDIGIDO]")
@@ -111,7 +111,7 @@ async function listModels(provider: ProviderConfig): Promise<any[]> {
   return Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
 }
 
-async function complete(provider: ProviderConfig, messages: any[], model?: string): Promise<{ text: string; model: string; usage: any }> {
+async export function complete(provider: ProviderConfig, messages: any[], model?: string): Promise<{ text: string; model: string; usage: any }> {
   const selectedModel = String(model || provider.model || "").trim();
   if (!selectedModel) throw new Error(`Modelo não definido para ${provider.name}.`);
   if (!provider.apiKey && !(provider.id === "kilo" && (selectedModel === "kilo-auto/free" || selectedModel === "openrouter/free" || selectedModel.endsWith(":free")))) throw new Error("Acesso sem chave permitido somente a modelos gratuitos do Kilo. Configure uma credencial para usar modelos pagos.");
@@ -132,7 +132,7 @@ async function complete(provider: ProviderConfig, messages: any[], model?: strin
   return { text, model: String(payload?.model || selectedModel), usage: payload?.usage || null };
 }
 
-function providerOrder(configs: ProviderConfig[], agent = ""): ProviderConfig[] {
+export function providerOrder(configs: ProviderConfig[], agent = ""): ProviderConfig[] {
   const research = ["gemini", "openrouter", "groq", "cerebras", "huggingface", "deepseek", "mistral", "openai", "nvidia", "compatible", "kilo"];
   const analysis = ["openai", "gemini", "deepseek", "groq", "cerebras", "openrouter", "huggingface", "mistral", "nvidia", "compatible", "kilo"];
   const creative = ["gemini", "openai", "mistral", "openrouter", "groq", "cerebras", "huggingface", "deepseek", "nvidia", "compatible", "kilo"];
