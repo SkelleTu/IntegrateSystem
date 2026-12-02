@@ -182,13 +182,17 @@ export async function restoreVerifiedMasterPasswordFromDriveArchives(
     /^sqlite-\d{2}-\d{2}-\d{4}\.db$/.test(file.name)
   ).filter((file) => file.name !== lastRestoredDriveFileName);
 
-  if (!archives.length) return false;
+  // Drive returns archives ordered by modifiedTime desc. Only the newest prior
+  // checkpoint is eligible; never walk the entire archive history.
+  const newestPriorArchive = archives[0];
+  if (!newestPriorArchive) return false;
+  const archivesToCheck = [newestPriorArchive];
 
   const { scrypt } = await import("node:crypto");
   const { promisify } = await import("node:util");
   const scryptAsync = promisify(scrypt);
 
-  for (const archive of archives) {
+  for (const archive of archivesToCheck) {
     let historicalDb: any = null;
     try {
       const download = await fetch(
