@@ -71,7 +71,7 @@ self.addEventListener("fetch", (event) => {
         if (await isFailoverAttempt(requestUrl, event.clientId)) return response;
 
         if (event.request.mode === "navigate") {
-          const fallback = new URL("/", targetOrigin);
+          const fallback = new URL(requestUrl.pathname + requestUrl.search, targetOrigin);
           fallback.searchParams.set(FAILOVER_PARAM, "1");
           return Response.redirect(fallback.toString(), 302);
         }
@@ -88,7 +88,7 @@ self.addEventListener("fetch", (event) => {
         }
 
         if (event.request.mode === "navigate") {
-          const fallback = new URL("/", targetOrigin);
+          const fallback = new URL(requestUrl.pathname + requestUrl.search, targetOrigin);
           fallback.searchParams.set(FAILOVER_PARAM, "1");
           return Response.redirect(fallback.toString(), 302);
         }
