@@ -966,21 +966,55 @@ export async function registerRoutes(
 
   app.post(api.auth.logout.path, async (req, res) => {
     const user = req.user as any;
+
+    // Audit must never be allowed to block the security-critical logout path.
     if (user) {
-      await storage.logUserSession({
+      void storage.logUserSession({
         userId: user.id,
         type: "logout",
         ipAddress: req.ip,
         userAgent: req.get("user-agent")
+      }).catch((error: any) => {
+        console.error("[AUTH] Logout session audit failed:", error?.message || error);
       });
-      if (neonPool && neonOperational) await neonPool.query(
-        "INSERT INTO aura_account_audit (actor_user_id,target_user_id,action,details,ip_address,user_agent) VALUES ($1,$1,'account.logout','{}'::jsonb,$2,$3)",
-        [Number(user.id), String(req.ip || "").slice(0,200), String(req.get("user-agent") || "").slice(0,500)],
-      );
+
+      if (neonPool && neonOperational) {
+        void neonPool.query(
+          "INSERT INTO aura_account_audit (actor_user_id,target_user_id,action,details,ip_address,user_agent) VALUES ($1,$1,'account.logout','{}'::jsonb,$2,$3)",
+          [Number(user.id), String(req.ip || "").slice(0,200), String(req.get("user-agent") || "").slice(0,500)],
+        ).catch((error: any) => {
+          console.error("[AUTH] Logout account audit failed:", error?.message || error);
+        });
+      }
     }
-    req.logout((err) => {
-      if (err) return res.status(500).json({ message: "Logout failed" });
-      res.json({ message: "Logout successful" });
+
+    const cookieOptions = {
+      path: "/",
+      httpOnly: true,
+      sameSite: "lax" as const,
+      secure: process.env.NODE_ENV === "production" || process.env.SESSION_COOKIE_SECURE === "true",
+    };
+    const clearSessionCookie = () => res.clearCookie("connect.sid", cookieOptions);
+
+    req.logout((logoutError) => {
+      if (logoutError) {
+        clearSessionCookie();
+        return res.status(500).json({ message: "Não foi possível encerrar a autenticação." });
+      }
+
+      if (!req.session) {
+        clearSessionCookie();
+        return res.json({ message: "Logout successful" });
+      }
+
+      req.session.destroy((destroyError: any) => {
+        clearSessionCookie();
+        if (destroyError) {
+          console.error("[AUTH] Session destruction failed during logout:", destroyError?.message || destroyError);
+          return res.status(500).json({ message: "A autenticação foi removida do navegador, mas não foi possível confirmar a exclusão da sessão no servidor." });
+        }
+        return res.json({ message: "Logout successful" });
+      });
     });
   });
 
