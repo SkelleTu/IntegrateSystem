@@ -1018,22 +1018,20 @@ export async function registerRoutes(
       }
       if (!updatedUser) return res.status(500).json({ message: "Não foi possível salvar a nova senha." });
 
-      // Revoke every other persisted session for this account; preserve the current session.
+      // Revoke other sessions through the active session store (Neon or SQLite).
+      // This keeps password changes consistent with the same store used by express-session.
       if (req.sessionID) {
         try {
-          if (neonPool && neonOperational) {
-            await neonPool.query(
-              "DELETE FROM aura_sessions WHERE (sess::jsonb #>> '{passport,user}') = $1 AND sid <> $2",
-              [String(dbUser.id), String(req.sessionID)],
-            );
-          } else if (tursoClient) {
-            await tursoClient.execute({
-              sql: "DELETE FROM aura_sessions WHERE CAST(json_extract(sess, '$.passport.user') AS TEXT) = ? AND sid <> ?",
-              args: [String(dbUser.id), String(req.sessionID)],
+          const accountSessions = await sessionStore.listForUser(Number(dbUser.id));
+          for (const entry of accountSessions) {
+            if (entry.sid === req.sessionID) continue;
+            await new Promise<void>((resolve, reject) => {
+              sessionStore.destroy(entry.sid, (error: any) => error ? reject(error) : resolve());
             });
           }
         } catch (sessionError: any) {
           console.error("[SECURITY] Could not revoke other sessions after password change:", sessionError?.message || sessionError);
+          return res.status(503).json({ message: "A senha foi salva, mas não foi possível encerrar todas as outras sessões. Tente novamente." });
         }
       }
 

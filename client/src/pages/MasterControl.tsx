@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest } from "@/lib/queryClient";
 import { format } from "date-fns";
@@ -30,6 +30,42 @@ export default function MasterControl() {
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState("");
   const [passwordError, setPasswordError] = useState(false);
+  const [sessionActionMessage, setSessionActionMessage] = useState("");
+  const [sessionActionError, setSessionActionError] = useState(false);
+  const queryClient = useQueryClient();
+  const { data: activeSessions = [], isLoading: sessionsLoading } = useQuery<any[]>({
+    queryKey: ["/api/auth/sessions"],
+    refetchInterval: 15000,
+  });
+  const revokeOtherSessionsMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest("POST", "/api/auth/sessions/revoke-others", {});
+      return response.json();
+    },
+    onSuccess: (result) => {
+      setSessionActionError(false);
+      setSessionActionMessage(`${result.revokedCount || 0} sessão(ões) encerrada(s). Este dispositivo permaneceu conectado.`);
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/sessions"] });
+    },
+    onError: () => {
+      setSessionActionError(true);
+      setSessionActionMessage("Não foi possível encerrar as outras sessões.");
+    },
+  });
+  const revokeSingleSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      await apiRequest("DELETE", `/api/auth/sessions/${encodeURIComponent(sessionId)}`);
+    },
+    onSuccess: () => {
+      setSessionActionError(false);
+      setSessionActionMessage("Sessão do dispositivo encerrada.");
+      queryClient.invalidateQueries({ queryKey: ["/api/auth/sessions"] });
+    },
+    onError: () => {
+      setSessionActionError(true);
+      setSessionActionMessage("Não foi possível encerrar a sessão selecionada.");
+    },
+  });
   const { data: monitoring, isLoading } = useQuery<any>({
     queryKey: ["/api/admin/monitoring"],
     refetchInterval: 5000, // Real-time emphasis
@@ -102,6 +138,64 @@ export default function MasterControl() {
           </TabsList>
 
           <TabsContent value="sessions" className="space-y-6">
+            <Card className="bg-white/5 border-white/10">
+              <CardHeader className="flex flex-row items-center justify-between gap-4">
+                <div>
+                  <CardTitle className="text-sm font-black uppercase tracking-widest text-primary flex items-center gap-2">
+                    <Monitor className="w-4 h-4" /> Dispositivos conectados
+                  </CardTitle>
+                  <p className="text-xs text-zinc-400 mt-2">Cada aparelho mantém uma sessão independente. Entrar em outro dispositivo não desconecta este.</p>
+                </div>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={revokeOtherSessionsMutation.isPending || activeSessions.filter((session: any) => !session.current).length === 0}
+                  onClick={() => {
+                    setSessionActionMessage("");
+                    revokeOtherSessionsMutation.mutate();
+                  }}
+                >
+                  {revokeOtherSessionsMutation.isPending ? "Encerrando..." : "Encerrar outros dispositivos"}
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {sessionActionMessage && (
+                  <p role="status" className={sessionActionError ? "text-sm text-red-400" : "text-sm text-emerald-400"}>
+                    {sessionActionMessage}
+                  </p>
+                )}
+                {sessionsLoading ? (
+                  <p className="text-sm text-zinc-500">Carregando dispositivos...</p>
+                ) : activeSessions.length === 0 ? (
+                  <p className="text-sm text-zinc-500">Nenhuma sessão ativa encontrada.</p>
+                ) : activeSessions.map((device: any) => (
+                  <div key={device.sessionId} className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/40 p-4">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-bold text-white truncate">{device.device || "Dispositivo sem identificação"}</p>
+                        {device.current && <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Este dispositivo</Badge>}
+                      </div>
+                      <p className="text-[11px] text-zinc-500 mt-1">
+                        {device.ipAddress || "IP não registrado"} · {device.createdAt ? format(new Date(device.createdAt), "dd/MM/yyyy HH:mm") : "Sessão anterior"}
+                      </p>
+                    </div>
+                    {!device.current && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={revokeSingleSessionMutation.isPending}
+                        onClick={() => {
+                          setSessionActionMessage("");
+                          revokeSingleSessionMutation.mutate(device.sessionId);
+                        }}
+                      >
+                        Encerrar sessão
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <Card className="bg-white/5 border-white/10 lg:col-span-2">
                 <CardHeader>
