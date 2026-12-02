@@ -21,6 +21,8 @@ import {
   CreditCard,
   BrainCircuit,
   Database,
+  Zap,
+  ZapOff,
 } from "lucide-react";
 import { 
   DropdownMenu, 
@@ -31,7 +33,7 @@ import {
   DropdownMenuTrigger 
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { requestMasterAuthorization } from "@/lib/masterAccess";
 
 export function Navbar() {
@@ -40,6 +42,36 @@ export function Navbar() {
   const logout = useLogout();
   const navScrollRef = useRef<HTMLDivElement | null>(null);
   const dragState = useRef({ active: false, startX: 0, startScrollLeft: 0, moved: false });
+
+  const performanceStorageKey = `aura:performance-mode:${String(user?.id ?? user?.userId ?? user?.username ?? "anonymous").trim().toLowerCase()}`;
+  const [performanceMode, setPerformanceMode] = useState(false);
+
+  useEffect(() => {
+    if (!user) {
+      document.documentElement.classList.remove("aura-performance-mode");
+      return;
+    }
+    let enabled = false;
+    try {
+      enabled = window.localStorage.getItem(performanceStorageKey) === "true";
+    } catch (error) {
+      console.warn("[AURA] Não foi possível ler a preferência de desempenho:", error);
+    }
+    setPerformanceMode(enabled);
+    document.documentElement.classList.toggle("aura-performance-mode", enabled);
+    return () => document.documentElement.classList.remove("aura-performance-mode");
+  }, [performanceStorageKey, user]);
+
+  const togglePerformanceMode = () => {
+    const next = !performanceMode;
+    setPerformanceMode(next);
+    document.documentElement.classList.toggle("aura-performance-mode", next);
+    try {
+      window.localStorage.setItem(performanceStorageKey, String(next));
+    } catch (error) {
+      console.warn("[AURA] Não foi possível salvar a preferência de desempenho:", error);
+    }
+  };
 
   if (!user) return null;
 
@@ -402,6 +434,19 @@ export function Navbar() {
             </div>
           </div>
         </div>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={togglePerformanceMode}
+          aria-label={performanceMode ? "Desativar modo desempenho" : "Ativar modo desempenho"}
+          aria-pressed={performanceMode}
+          title={performanceMode ? "Modo desempenho ativado — animações pausadas" : "Ativar modo desempenho — pausar animações"}
+          className={`h-9 w-9 shrink-0 rounded-xl border transition-none ${performanceMode ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-300" : "border-cyan-400/15 bg-black/55 text-white/70 hover:text-cyan-300"}`}
+        >
+          {performanceMode ? <ZapOff className="h-4 w-4" /> : <Zap className="h-4 w-4" />}
+        </Button>
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
