@@ -229,6 +229,8 @@ if (!dbRemote && neonDb) {
 export const isRemoteEnabled = !!dbRemote;
 // Neon is optional at runtime. The core application must never depend on Neon availability.
 export let neonOperational = false;
+// Shared session persistence is independent from business-data replica authority.
+export let neonSessionStoreReady = false;
 
 // ─── 3. db principal — Turso quando disponível + espelhamento automático ─────
 // SQLite local is the authoritative working database. Google Drive persists its recoverable canonical file.
@@ -1220,8 +1222,11 @@ export async function setupDatabase() {
     const report = await auditDatabaseParity();
     if (!report.ok) throw new Error(JSON.stringify(report.mismatches));
     console.log(`[DB] Neon PostgreSQL verified: ${report.tablesChecked} application tables and required columns.`);
+    neonSessionStoreReady = true;
+    console.log("[SESSION] Shared Neon session store verified; independent device sessions enabled.");
     } catch (error: any) {
       neonOperational = false;
+      neonSessionStoreReady = false;
       console.error(`[DB FAILOVER] Neon indisponível durante bootstrap. SQLite local assumirá o serviço: ${error?.message || String(error)}`);
       dbRemote = null;
       setActiveDatabase(dbLocal);

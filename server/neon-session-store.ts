@@ -59,6 +59,25 @@ export class NeonSessionStore extends session.Store {
     ).then(() => callback?.(null)).catch((error) => callback?.(error));
   }
 
+  async listForUser(userId: number): Promise<Array<{ sid: string; session: any; expire: number }>> {
+    const { rows } = await this.pool.query(
+      "SELECT sid, sess, expire FROM public.aura_sessions WHERE expire > $1",
+      [Date.now()],
+    );
+    const matches: Array<{ sid: string; session: any; expire: number }> = [];
+    for (const row of rows) {
+      try {
+        const value = typeof row.sess === "string" ? JSON.parse(row.sess) : row.sess;
+        if (Number(value?.passport?.user) === Number(userId)) {
+          matches.push({ sid: String(row.sid), session: value, expire: Number(row.expire) });
+        }
+      } catch {
+        // Malformed sessions cannot be attributed safely to an account.
+      }
+    }
+    return matches;
+  }
+
   close(): void {
     clearInterval(this.cleanupTimer);
   }

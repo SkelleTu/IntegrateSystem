@@ -163,10 +163,14 @@ async function getAuthoritativeUserById(id: number): Promise<any | undefined> {
 async function getAuthoritativeUserByUsername(username: string): Promise<any | undefined> {
   const normalized = String(username ?? "").trim();
   if (!normalized) return undefined;
-  // Authenticate against the canonical SQLite row first and exclusively.
-  // Replicas are asynchronous recovery targets, not credential authorities.
-  return (await storage.getUserByUsername(normalized))
-    || (normalized.toLowerCase() !== normalized ? await storage.getUserByUsername(normalized.toLowerCase()) : undefined);
+  // SQLite remains the only credential authority; casing differences must not
+  // turn an otherwise valid account name into a false negative.
+  const exact = await storage.getUserByUsername(normalized);
+  if (exact) return exact;
+  const users = await storage.getUsers();
+  return users.find((candidate: any) =>
+    String(candidate.username || "").trim().toLocaleLowerCase("en-US") === normalized.toLocaleLowerCase("en-US")
+  );
 }
 
 async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> {
@@ -180,7 +184,7 @@ async function getAuthoritativeEnterprise(id: number): Promise<any | undefined> 
 }
 
 import { eq, desc, asc, and, isNull, gte, lte, or } from "drizzle-orm";
-import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational, lastRestoredDriveCheckpointAt } from "./db";
+import { db, dbLocal, localSqlite, getAllDatabases, auditDatabaseParity, tursoClient, persistLocalSqlite, neonOperational, neonSessionStoreReady, lastRestoredDriveCheckpointAt } from "./db";
 import { insertFiscalSettingsSchema } from "../shared/schema";
 import { getGoogleDriveBackupStatus } from "./googleDriveBackup";
 import {
@@ -254,15 +258,32 @@ class SqliteSessionStore extends session.Store {
 
   touch(sid: string, sess: any, callback?: (err?: any) => void): void {
     try {
+      // Touch may refresh an existing session but must never recreate a revoked one.
       this.sqlite.run(
-        "INSERT INTO aura_sessions (sid, sess, expire) VALUES (?, ?, ?) ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expire = excluded.expire",
-        [sid, JSON.stringify(sess), this.expiry(sess)],
+        "UPDATE aura_sessions SET sess = ?, expire = ? WHERE sid = ?",
+        [JSON.stringify(sess), this.expiry(sess), sid],
       );
       this.persist();
       callback?.(null);
     } catch (error) {
       callback?.(error);
     }
+  }
+
+  async listForUser(userId: number): Promise<Array<{ sid: string; session: any; expire: number }>> {
+    const result = this.sqlite.exec("SELECT sid, sess, expire FROM aura_sessions WHERE expire > ?", [Date.now()]);
+    const matches: Array<{ sid: string; session: any; expire: number }> = [];
+    for (const row of result[0]?.values || []) {
+      try {
+        const value = JSON.parse(String(row[1]));
+        if (Number(value?.passport?.user) === Number(userId)) {
+          matches.push({ sid: String(row[0]), session: value, expire: Number(row[2]) });
+        }
+      } catch {
+        // Malformed sessions cannot be attributed safely to an account.
+      }
+    }
+    return matches;
   }
 }
 
@@ -443,7 +464,12 @@ export async function registerRoutes(
   // Browser authentication must use the same authoritative SQLite database as user records.
   // Remote replicas (Neon/Turso) are deliberately excluded from the session hot path:
   // their quota, latency, or outages must never invalidate a valid browser login.
-  const sessionStore = new SqliteSessionStore(localSqlite, persistLocalSqlite);
+  const sessionStore = neonSessionStoreReady && neonPool
+    ? new NeonSessionStore(neonPool)
+    : new SqliteSessionStore(localSqlite, persistLocalSqlite);
+  console.log(neonSessionStoreReady && neonPool
+    ? "[SESSION] Shared persistent session store: Neon PostgreSQL."
+    : "[SESSION] Local SQLite session store active; Neon session store unavailable.");
   app.use(
     session({
       store: sessionStore,
@@ -510,37 +536,7 @@ export async function registerRoutes(
           if (control.rows[0]?.status === "suspended") return done(null, false, { message: "ACCOUNT_SUSPENDED" });
         }
 
-        let isValid = await comparePassword(user.password, password);
-
-        // Migration-safe recovery for accounts created before Neon became authoritative:
-        // if the Neon credential is stale but the legacy credential is valid, promote
-        // that verified credential into Neon instead of forcing the user to recreate
-        // the account. The legacy password is never trusted without a successful match.
-        if (!isValid && neonPool) {
-          const legacyUser = await storage.getUserByUsername(normalizedUsername).catch(() => undefined);
-          if (legacyUser && await comparePassword(String(legacyUser.password || ""), password)) {
-            const legacyEnterpriseId = Number(legacyUser.enterpriseId);
-            const persisted = await neonPool.query(
-              `UPDATE users
-               SET password=$1,
-                   enterprise_id=CASE
-                     WHEN $2::integer > 0 THEN $2::integer
-                     ELSE enterprise_id
-                   END
-               WHERE id=$3
-               RETURNING id,username,email,password,role,enterprise_id AS "enterpriseId"`,
-              [legacyUser.password, Number.isSafeInteger(legacyEnterpriseId) ? legacyEnterpriseId : 0, Number(user.id)],
-            );
-            if (persisted.rows[0]) {
-              user = persisted.rows[0];
-              isValid = await comparePassword(String(user.password || ""), password);
-              console.log("[AUTH] legacy credential promoted to Neon", {
-                userId: Number(user.id),
-                enterpriseId: user.enterpriseId ?? null,
-              });
-            }
-          }
-        }
+        const isValid = await comparePassword(user.password, password);
 
         console.log("[AUTH] subordinate/master credential check", {
           userId: Number(user.id),
@@ -792,6 +788,19 @@ export async function registerRoutes(
         if (loginErr) {
           return res.status(500).json({ message: "Login failed." });
         }
+        (req.session as any).auraDevice = {
+          userAgent: String(req.get("user-agent") || "Dispositivo desconhecido").slice(0, 300),
+          ipAddress: String(req.ip || "").slice(0, 100),
+          createdAt: Date.now(),
+        };
+        try {
+          await new Promise<void>((resolve, reject) => {
+            req.session.save((error: any) => error ? reject(error) : resolve());
+          });
+        } catch (sessionError) {
+          console.error("[SESSION] Failed to persist new device session:", sessionError);
+          return res.status(503).json({ message: "Não foi possível salvar a sessão deste dispositivo. Tente novamente." });
+        }
         await storage.logUserSession({
           userId: user.id,
           type: "login",
@@ -811,6 +820,64 @@ export async function registerRoutes(
         res.json(publicUser);
       });
     })(req, res, next);
+  });
+
+  app.get("/api/auth/sessions", isAuthenticated, async (req: any, res: any) => {
+    try {
+      const sessions = await sessionStore.listForUser(Number(req.user.id));
+      return res.json(sessions.map(({ sid, session: stored, expire }) => ({
+        sessionId: sid,
+        current: sid === req.sessionID,
+        device: String(stored?.auraDevice?.userAgent || "Dispositivo sem identificação"),
+        ipAddress: String(stored?.auraDevice?.ipAddress || ""),
+        createdAt: Number(stored?.auraDevice?.createdAt || 0) || null,
+        expiresAt: expire,
+      })));
+    } catch (error: any) {
+      console.error("[SESSION] Could not list account devices:", error?.message || error);
+      return res.status(503).json({ message: "Não foi possível consultar os dispositivos conectados." });
+    }
+  });
+
+  app.delete("/api/auth/sessions/:sessionId", isAuthenticated, async (req: any, res: any) => {
+    const sessionId = String(req.params.sessionId || "").trim();
+    if (!sessionId || sessionId === req.sessionID) {
+      return res.status(400).json({ message: "Use a opção de encerrar outros dispositivos para a sessão atual." });
+    }
+    try {
+      const sessions = await sessionStore.listForUser(Number(req.user.id));
+      const owned = sessions.some((entry) => entry.sid === sessionId);
+      if (!owned && !hasOwnerRole(req.user)) return res.sendStatus(404);
+      await new Promise<void>((resolve, reject) => sessionStore.destroy(sessionId, (error: any) => error ? reject(error) : resolve()));
+      return res.json({ revoked: true });
+    } catch (error: any) {
+      console.error("[SESSION] Could not revoke device session:", error?.message || error);
+      return res.status(503).json({ message: "Não foi possível encerrar a sessão selecionada." });
+    }
+  });
+
+  app.post("/api/auth/sessions/revoke-others", isAuthenticated, async (req: any, res: any) => {
+    const requestedUserId = Number(req.body?.userId || req.user.id);
+    const ownUserId = Number(req.user.id);
+    if (!Number.isSafeInteger(requestedUserId) || requestedUserId <= 0) {
+      return res.status(400).json({ message: "Conta inválida." });
+    }
+    if (requestedUserId !== ownUserId && !hasOwnerRole(req.user)) {
+      return res.status(403).json({ message: "Somente a conta master pode encerrar sessões de outra conta." });
+    }
+    try {
+      const sessions = await sessionStore.listForUser(requestedUserId);
+      let revokedCount = 0;
+      for (const entry of sessions) {
+        if (requestedUserId === ownUserId && entry.sid === req.sessionID) continue;
+        await new Promise<void>((resolve, reject) => sessionStore.destroy(entry.sid, (error: any) => error ? reject(error) : resolve()));
+        revokedCount += 1;
+      }
+      return res.json({ revokedCount, preservedCurrentSession: requestedUserId === ownUserId });
+    } catch (error: any) {
+      console.error("[SESSION] Could not revoke other device sessions:", error?.message || error);
+      return res.status(503).json({ message: "Não foi possível encerrar as outras sessões." });
+    }
   });
 
   app.post("/api/auth/authorize-master", isAuthenticated, async (req: any, res: any) => {

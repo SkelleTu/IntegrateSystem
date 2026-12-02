@@ -9,6 +9,9 @@ const pool = {
       rows.set(String(values[0]), { sess: String(values[1]), expire: Number(values[2]) });
       return { rows: [] };
     }
+    if (sql.startsWith("SELECT sid, sess, expire")) {
+      return { rows: Array.from(rows.entries()).map(([sid, row]) => ({ sid, ...row })) };
+    }
     if (sql.startsWith("SELECT sess, expire")) {
       const row = rows.get(String(values[0]));
       return { rows: row ? [{ ...row }] : [] };
@@ -45,6 +48,16 @@ async function run() {
     await set(writer, "persisted-session", initial);
     assert.equal((await get(reader, "persisted-session"))?.userId, 42);
 
+    // Separate logins must coexist; one device must not replace another.
+    const firstDevice = { passport: { user: 42 }, auraDevice: { userAgent: "Desktop" }, cookie: { expires: new Date(Date.now() + 90_000), maxAge: 90_000 } };
+    const secondDevice = { passport: { user: 42 }, auraDevice: { userAgent: "Tablet" }, cookie: { expires: new Date(Date.now() + 90_000), maxAge: 90_000 } };
+    await set(writer, "device-desktop", firstDevice);
+    await set(writer, "device-tablet", secondDevice);
+    assert.equal((await get(reader, "device-desktop"))?.auraDevice.userAgent, "Desktop");
+    assert.equal((await get(reader, "device-tablet"))?.auraDevice.userAgent, "Tablet");
+    const listed = await reader.listForUser(42);
+    assert.deepEqual(listed.map((entry) => entry.sid).sort(), ["device-desktop", "device-tablet"]);
+
     const touched = { userId: 99, cookie: { expires: new Date(Date.now() + 120_000), maxAge: 120_000 } };
     await touch(reader, "persisted-session", touched);
     assert.equal((await get(writer, "persisted-session"))?.userId, 99);
@@ -54,6 +67,11 @@ async function run() {
 
     await destroy(writer, "persisted-session");
     assert.equal(await get(reader, "persisted-session"), null);
+    await destroy(writer, "device-desktop");
+    assert.equal(await get(reader, "device-desktop"), null);
+    await touch(writer, "device-desktop", firstDevice);
+    assert.equal(await get(reader, "device-desktop"), null, "touch must not recreate a revoked session");
+    assert.equal((await get(reader, "device-tablet"))?.auraDevice.userAgent, "Tablet");
   } finally {
     writer.close();
     reader.close();
