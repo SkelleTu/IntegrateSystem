@@ -29,7 +29,7 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-black px-4 py-6 sm:px-6 sm:py-8 lg:px-12 relative overflow-x-hidden overflow-y-auto font-body">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-black px-4 py-6 sm:px-6 sm:py-8 lg:px-12 max-[800px]:py-3 relative overflow-x-hidden overflow-y-auto font-body">
       {/* Background Image with Overlay */}
       <div 
         className="absolute inset-0 z-0 bg-cover bg-center bg-no-repeat opacity-20 blur-[4px] scale-105"
@@ -52,7 +52,7 @@ export default function Login() {
           {/* Animated Glow Border */}
           <div className="absolute -inset-[1px] bg-gradient-to-r from-primary/50 via-primary/5 to-primary/50 rounded-[2.5rem] md:rounded-[4rem] blur-sm opacity-20 group-hover:opacity-40 transition duration-1000 group-hover:duration-200" />
           
-            <div className="relative glass-login-card bg-white/20 p-5 sm:p-8 md:p-10 lg:p-12 rounded-[2rem] sm:rounded-[2.5rem] md:rounded-[3rem] border-white/20 shadow-none overflow-hidden text-white">
+            <div className="relative glass-login-card bg-white/20 p-5 sm:p-8 md:p-10 lg:p-12 max-[800px]:p-6 rounded-[2rem] sm:rounded-[2.5rem] md:rounded-[3rem] border-white/20 shadow-none overflow-hidden text-white">
               {/* Inner Sheen */}
               <div className="absolute inset-0 bg-gradient-to-br from-white/[0.05] via-transparent to-transparent pointer-events-none" />
               
@@ -79,7 +79,7 @@ export default function Login() {
                 </span>
               </button>
 
-              <div className="flex flex-col items-center mb-7 sm:mb-9 text-center relative z-10">
+              <div className="flex flex-col items-center mb-7 sm:mb-9 max-[800px]:mb-5 text-center relative z-10">
                 <motion.div 
                   initial={{ rotate: -10, scale: 0.8 }}
                   animate={{ rotate: 12, scale: 1 }}
@@ -98,7 +98,7 @@ export default function Login() {
                 </div>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-5 sm:space-y-7 relative z-10">
+              <form onSubmit={handleSubmit} className="space-y-5 sm:space-y-7 max-[800px]:space-y-4 relative z-10">
                 <div className="space-y-2 sm:space-y-3">
                   <Label htmlFor="username" className="text-[10px] uppercase font-black tracking-widest text-white pl-2">Identificação</Label>
                   <div className="relative group/input">
