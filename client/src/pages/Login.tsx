@@ -29,7 +29,7 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-black p-4 sm:p-6 lg:p-12 relative overflow-hidden font-body">
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-black px-4 py-6 sm:px-6 sm:py-8 lg:px-12 relative overflow-x-hidden overflow-y-auto font-body">
       {/* Background Image with Overlay */}
       <div 
         className="absolute inset-0 z-0 bg-cover bg-center bg-no-repeat opacity-20 blur-[4px] scale-105"
@@ -45,14 +45,14 @@ export default function Login() {
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.5, ease: "easeOut" }}
-        className="w-full max-w-lg z-10"
+        className="w-full max-w-md sm:max-w-lg z-10"
       >
         {/* Advanced Glassmorphism Modal */}
         <div className="relative group">
           {/* Animated Glow Border */}
           <div className="absolute -inset-[1px] bg-gradient-to-r from-primary/50 via-primary/5 to-primary/50 rounded-[2.5rem] md:rounded-[4rem] blur-sm opacity-20 group-hover:opacity-40 transition duration-1000 group-hover:duration-200" />
           
-            <div className="relative glass-login-card bg-white/20 p-8 md:p-16 rounded-[2.5rem] md:rounded-[4rem] border-white/20 shadow-none overflow-hidden text-white">
+            <div className="relative glass-login-card bg-white/20 p-5 sm:p-8 md:p-10 lg:p-12 rounded-[2rem] sm:rounded-[2.5rem] md:rounded-[3rem] border-white/20 shadow-none overflow-hidden text-white">
               {/* Inner Sheen */}
               <div className="absolute inset-0 bg-gradient-to-br from-white/[0.05] via-transparent to-transparent pointer-events-none" />
               
@@ -79,16 +79,16 @@ export default function Login() {
                 </span>
               </button>
 
-              <div className="flex flex-col items-center mb-12 text-center relative z-10">
+              <div className="flex flex-col items-center mb-7 sm:mb-9 text-center relative z-10">
                 <motion.div 
                   initial={{ rotate: -10, scale: 0.8 }}
                   animate={{ rotate: 12, scale: 1 }}
                   transition={{ duration: 0.8, ease: "backOut" }}
-                  className="w-20 h-20 md:w-24 md:h-24 rounded-3xl bg-primary/10 flex items-center justify-center mb-6 border border-primary/20 shadow-[0_0_30px_rgba(16,185,129,0.1)]"
+                  className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-3xl bg-primary/10 flex items-center justify-center mb-4 sm:mb-6 border border-primary/20 shadow-[0_0_30px_rgba(16,185,129,0.1)]"
                 >
                   <ShieldCheck className="w-10 h-10 md:w-12 md:h-12 text-primary" />
                 </motion.div>
-                <h1 className="text-4xl md:text-6xl font-black text-white tracking-tighter uppercase leading-none mb-3 drop-shadow-2xl">
+                <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black text-white tracking-tighter uppercase leading-none mb-3 drop-shadow-2xl">
                   OWNER<span className="text-primary drop-shadow-[0_0_15px_rgba(16,185,129,0.5)]">ACCESS</span>
                 </h1>
                 <div className="flex items-center gap-3">
@@ -98,8 +98,8 @@ export default function Login() {
                 </div>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-8 relative z-10">
-                <div className="space-y-3">
+              <form onSubmit={handleSubmit} className="space-y-5 sm:space-y-7 relative z-10">
+                <div className="space-y-2 sm:space-y-3">
                   <Label htmlFor="username" className="text-[10px] uppercase font-black tracking-widest text-white pl-2">Identificação</Label>
                   <div className="relative group/input">
                     <Input 
@@ -107,7 +107,7 @@ export default function Login() {
                       type="text" 
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      className="bg-white/10 border-white/20 focus:border-primary/50 h-14 md:h-16 rounded-2xl text-white font-bold placeholder:text-white/60 px-6 transition-all focus:ring-4 focus:ring-primary/5 focus:ring-offset-0"
+                      className="bg-white/10 border-white/20 focus:border-primary/50 h-12 sm:h-14 md:h-16 rounded-2xl text-white font-bold placeholder:text-white/60 px-6 transition-all focus:ring-4 focus:ring-primary/5 focus:ring-offset-0"
                       placeholder="USUÁRIO"
                       required
                     />
@@ -156,7 +156,7 @@ export default function Login() {
                 <Button 
                   type="submit" 
                   disabled={login.isPending}
-                  className="w-full h-14 md:h-20 bg-primary hover:bg-primary/90 text-white transition-all duration-300 font-black text-xl md:text-2xl rounded-2xl md:rounded-3xl shadow-[0_0_40px_-5px_rgba(16,185,129,0.3)] hover:shadow-[0_0_60px_-5px_rgba(16,185,129,0.5)] group overflow-hidden relative"
+                  className="w-full h-13 sm:h-14 md:h-16 bg-primary hover:bg-primary/90 text-white transition-all duration-300 font-black text-lg md:text-xl rounded-2xl md:rounded-3xl shadow-[0_0_40px_-5px_rgba(16,185,129,0.3)] hover:shadow-[0_0_60px_-5px_rgba(16,185,129,0.5)] group overflow-hidden relative"
                 >
                   <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-700" />
                   {login.isPending ? <Loader2 className="h-8 w-8 animate-spin" /> : (
@@ -166,7 +166,7 @@ export default function Login() {
                   )}
                 </Button>
                 
-                <div className="flex flex-col items-center gap-4 mt-8">
+                <div className="flex flex-col items-center gap-3 mt-5 sm:mt-7">
                   <div className="h-[1px] w-16 bg-gradient-to-r from-transparent via-white/10 to-transparent" />
                   <div className="flex items-center gap-2">
                     <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
