@@ -1,12 +1,56 @@
-const CACHE_NAME = "aura-system-pwa-v4";
+const CACHE_NAME = "aura-system-pwa-v5";
 const FAILOVER_PARAM = "__aura_failover";
 
-// Production is canonical on Workspace 1. Workspace 2 is intentionally not
-// a failover target: it is suspended/retired and must never receive users.
-const CANONICAL_ORIGIN = "https://integrated-system-gzyu.onrender.com";
+const FAILOVER_TARGETS = Object.freeze({
+  "https://integrated-system-gzyu.onrender.com": "https://integrated-system-1c86.onrender.com",
+  "https://integrated-system-1c86.onrender.com": "https://integrated-system-gzyu.onrender.com",
+});
 
-function isCanonicalOrigin(url) {
-  return new URL(url).origin === CANONICAL_ORIGIN;
+function getTargetOrigin(origin) {
+  return FAILOVER_TARGETS[origin] || null;
+}
+
+async function isFailoverAttempt(requestUrl, clientId) {
+  if (requestUrl.searchParams.get(FAILOVER_PARAM) === "1") return true;
+  if (!clientId) return false;
+
+  try {
+    const client = await self.clients.get(clientId);
+    if (!client?.url) return false;
+    return new URL(client.url).searchParams.get(FAILOVER_PARAM) === "1";
+  } catch {
+    return false;
+  }
+}
+
+async function isRenderSuspension(response) {
+  if (response.status !== 503) return false;
+
+  const routing = response.headers.get("x-render-routing") || "";
+  if (/suspend/i.test(routing)) return true;
+
+  // Render's suspension page is distinct from application-level API 503s.
+  // Read a clone so the original response remains available to the browser.
+  try {
+    const body = (await response.clone().text()).slice(0, 12000).toLowerCase();
+    return (
+      body.includes("this service has been suspended by its owner") ||
+      body.includes("service suspended by its owner") ||
+      body.includes("monthly quota exceeded")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function notifyClientToFailover(clientId, targetUrl) {
+  if (!clientId) return;
+  const client = await self.clients.get(clientId).catch(() => null);
+  client?.postMessage({
+    type: "AURA_AUTOMATIC_FAILOVER",
+    target: targetUrl,
+    marker: FAILOVER_PARAM,
+  });
 }
 
 self.addEventListener("install", (event) => {
@@ -34,15 +78,49 @@ self.addEventListener("fetch", (event) => {
   const requestUrl = new URL(event.request.url);
   if (requestUrl.origin !== self.location.origin) return;
 
-  // Never redirect, rewrite, or fail over to another Render workspace.
-  // Application/API 503s must remain on the canonical production origin.
-  if (!isCanonicalOrigin(requestUrl)) return;
+  const targetOrigin = getTargetOrigin(self.location.origin);
+  if (!targetOrigin) return;
 
   event.respondWith(
     (async () => {
       try {
-        return await fetch(event.request);
+        const response = await fetch(event.request);
+        if (
+          !(await isRenderSuspension(response)) ||
+          (await isFailoverAttempt(requestUrl, event.clientId))
+        ) {
+          return response;
+        }
+
+        if (event.request.mode === "navigate") {
+          const fallback = new URL(requestUrl.pathname + requestUrl.search, targetOrigin);
+          fallback.searchParams.set(FAILOVER_PARAM, "1");
+          fallback.hash = requestUrl.hash;
+          return Response.redirect(fallback.toString(), 302);
+        }
+
+        if (requestUrl.pathname.startsWith("/api/")) {
+          await notifyClientToFailover(event.clientId, targetOrigin);
+        }
+        return response;
       } catch (error) {
+        if (await isFailoverAttempt(requestUrl, event.clientId)) {
+          const cached = await caches.match(event.request);
+          if (cached) return cached;
+          throw error;
+        }
+
+        if (event.request.mode === "navigate") {
+          const fallback = new URL(requestUrl.pathname + requestUrl.search, targetOrigin);
+          fallback.searchParams.set(FAILOVER_PARAM, "1");
+          fallback.hash = requestUrl.hash;
+          return Response.redirect(fallback.toString(), 302);
+        }
+
+        if (requestUrl.pathname.startsWith("/api/")) {
+          await notifyClientToFailover(event.clientId, targetOrigin);
+        }
+
         const cached = await caches.match(event.request);
         if (cached) return cached;
         throw error;
