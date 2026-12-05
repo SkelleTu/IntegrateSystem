@@ -356,7 +356,7 @@ export function startGoogleDriveBackupScheduler() {
         running = false;
       });
     }
-  }, 1000);
+  }, 5000);
 
   timer.unref?.();
 }
