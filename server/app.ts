@@ -83,18 +83,47 @@ app.get("/api/health", (_req: Request, res: Response) => {
   res.status(appReady ? 200 : 503).type("application/json").json(healthPayload());
 });
 
+const normalizeCorsOrigin = (value: string): string => {
+  try { return new URL(value.trim()).origin; } catch { return ""; }
+};
+const allowedCorsOrigins = new Set([
+  process.env.RENDER_EXTERNAL_URL || "",
+  process.env.APP_URL || "",
+  process.env.FRONTEND_URL || "",
+  ...(process.env.AURA_ALLOWED_ORIGINS || "").split(","),
+].map(normalizeCorsOrigin).filter(Boolean));
+
 app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
-  res.header(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Authorization, X-Requested-With, X-Trace-Id, X-Request-Id, X-Aurora-Operator-Mode",
-  );
-  // WebMCP is allowed on top-level Aura pages. Cross-origin frames still need explicit delegation.
+  const origin = req.get("origin") || "";
+  const requestOrigin = origin ? normalizeCorsOrigin(origin) : "";
+  const sameOrigin = Boolean(requestOrigin && requestOrigin === normalizeCorsOrigin(req.protocol + "://" + req.get("host")));
+  const localDevelopmentOrigin = process.env.NODE_ENV !== "production" &&
+    /^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?$/i.test(origin);
+  const allowOpaqueOrigin = origin === "null" && process.env.AURA_ALLOW_NULL_ORIGIN === "true";
+  const allowed = !origin || sameOrigin || allowedCorsOrigins.has(requestOrigin) || localDevelopmentOrigin || allowOpaqueOrigin;
+
+  res.header("Vary", "Origin");
+  // Never reflect an arbitrary Origin. Same-origin Aura pages and explicitly
+  // configured integrations are allowed; all other browser origins are denied.
+  if (origin && allowed) {
+    res.header("Access-Control-Allow-Origin", origin);
+    res.header("Access-Control-Allow-Credentials", "true");
+    res.header("Access-Control-Expose-Headers", "X-Trace-Id, X-Request-Id");
+  }
   res.header("Permissions-Policy", "tools=(self)");
 
   if (req.method === "OPTIONS") {
-    return res.sendStatus(200);
+    if (!allowed) return res.sendStatus(403);
+    res.header("Access-Control-Allow-Methods", "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.header(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, X-Requested-With, X-Trace-Id, X-Request-Id, X-Aurora-Operator-Mode",
+    );
+    res.header("Access-Control-Max-Age", "600");
+    return res.sendStatus(204);
+  }
+  if (origin && !allowed && !["GET", "HEAD"].includes(req.method)) {
+    return res.status(403).json({ message: "Origem não autorizada." });
   }
   next();
 });

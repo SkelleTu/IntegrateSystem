@@ -94,3 +94,7 @@ END;
 $block$;
 GRANT USAGE ON SCHEMA public, integrate_system TO service_role;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public, integrate_system TO service_role;
+
+-- Support fast cleanup of stale rows after a fully acknowledged replica snapshot.
+CREATE INDEX IF NOT EXISTS sqlite_replica_rows_sync_id_idx
+  ON aura_system.sqlite_replica_rows (sync_id);

@@ -755,61 +755,8 @@ export async function registerRoutes(
     return res.status(report.ok ? 200 : 503).json(report);
   });
 
-  app.get("/api/db/status", async (req, res) => {
-    if (neonPool && neonOperational) {
-      try {
-        const startedAt = Date.now();
-        await neonPool.query("SELECT 1");
-        return res.json({
-          status: "online",
-          provider: "neon-postgresql",
-          message: "Conectado ao Neon PostgreSQL",
-          latency: Date.now() - startedAt,
-          lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
-          timestamp: Date.now(),
-        });
-      } catch (error: any) {
-        console.error("[DB] Neon health check failed:", error?.message || error);
-        return res.status(503).json({
-          status: "degraded",
-          provider: "neon-postgresql",
-          message: "Banco de dados remoto indisponível",
-          lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
-          timestamp: Date.now(),
-        });
-      }
-    }
-    // Report the database actually selected by the query layer, never infer it
-    // from environment variables: a configured remote may already have failed over.
-    const databases = getAllDatabases();
-    const isTursoActive = Boolean(
-      tursoClient && databases.length > 1 && databases[0] !== dbLocal
-    );
-    if (isTursoActive) {
-      try {
-        const startedAt = Date.now();
-        await tursoClient.execute("SELECT 1");
-        return res.json({
-          status: "online",
-          provider: "turso",
-          message: "Conectado ao Turso (Cloud DB)",
-          latency: Date.now() - startedAt,
-          lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
-          timestamp: Date.now(),
-        });
-      } catch (error: any) {
-        console.error("[DB] Turso health check failed:", error?.message || error);
-        return res.status(503).json({
-          status: "degraded",
-          provider: "turso",
-          message: "Banco de dados remoto indisponível",
-          timestamp: Date.now(),
-        });
-      }
-    }
+  app.get("/api/db/status", isAuthenticated, async (req, res) => {
     const driveBackup = getGoogleDriveBackupStatus();
-    // A verified restore is itself proof of a durable Drive checkpoint. Keep that
-    // timestamp until a newer periodic/manual backup supersedes it.
     const checkpointCandidates = [
       driveBackup.lastSuccessfulBackupAt,
       lastRestoredDriveCheckpointAt,
@@ -820,7 +767,14 @@ export async function registerRoutes(
     const checkpointAgeMs = lastSuccessfulBackupAt !== null
       ? Math.max(0, Date.now() - lastSuccessfulBackupAt)
       : null;
-    if (driveBackup.available && checkpointAgeMs !== null && checkpointAgeMs <= 120000) {
+    const { getReplicaSyncStatus } = await import("./replicaSync.js");
+    const replicas = getReplicaSyncStatus();
+    const production = process.env.NODE_ENV === "production";
+    const checkpointFresh = driveBackup.available && checkpointAgeMs !== null && checkpointAgeMs <= 600000;
+
+    // SQLite/Google Drive is authoritative. A secondary Neon/Supabase outage or
+    // an active replica cycle must never mark the primary database as unavailable.
+    if (checkpointFresh) {
       return res.json({
         status: "online",
         provider: "google-drive-sqlite",
@@ -828,22 +782,28 @@ export async function registerRoutes(
         workingDatabase: "sqlite-memory",
         lastSuccessfulBackupAt,
         checkpointAgeMs,
-        lastError: null,
-        message: "SQLite principal ativo; checkpoint íntegro confirmado no Google Drive.",
+        checkpointFreshnessLimitMs: 600000,
+        lastError: driveBackup.lastErrorMessage,
+        replicas,
+        message: replicas.pendingSupabase || replicas.pendingNeon
+          ? "SQLite principal ativo; checkpoint íntegro no Google Drive; réplicas secundárias em sincronização."
+          : "SQLite principal ativo; checkpoint íntegro confirmado no Google Drive e réplicas sincronizadas.",
+        lastAction: storage.getLastAction ? storage.getLastAction() : "Sistema ocioso",
         timestamp: Date.now(),
       });
     }
-    const localOnly = databases.length === 1 && databases[0] === dbLocal;
-    const production = process.env.NODE_ENV === "production";
-    return res.status(production && localOnly ? 503 : 200).json({
-      status: production && localOnly ? "degraded" : "online",
-      provider: "sqlite-local",
+
+    return res.status(production ? 503 : 200).json({
+      status: production ? "degraded" : "online",
+      provider: "google-drive-sqlite",
       durable: false,
-      message: production && localOnly
-        ? "Banco local temporário ativo; persistência remota indisponível"
-        : "Conectado ao SQLite Local",
-      latency: 0,
-      lastAction: req.isAuthenticated?.() ? (storage.getLastAction ? storage.getLastAction() : "Sistema ocioso") : undefined,
+      lastSuccessfulBackupAt,
+      checkpointAgeMs,
+      checkpointFreshnessLimitMs: 600000,
+      lastError: driveBackup.lastErrorMessage,
+      replicas,
+      message: "O último checkpoint íntegro do SQLite no Google Drive está ausente ou ultrapassou a janela de segurança de 10 minutos.",
+      lastAction: storage.getLastAction ? storage.getLastAction() : "Sistema ocioso",
       timestamp: Date.now(),
     });
   });
