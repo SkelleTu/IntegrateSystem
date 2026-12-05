@@ -97,8 +97,16 @@ app.use((req, res, next) => {
   const origin = req.get("origin") || "";
   const requestOrigin = origin ? normalizeCorsOrigin(origin) : "";
   const sameOrigin = Boolean(requestOrigin && requestOrigin === normalizeCorsOrigin(req.protocol + "://" + req.get("host")));
-  const localDevelopmentOrigin = process.env.NODE_ENV !== "production" &&
-    /^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?$/i.test(origin);
+  const localDevelopmentOrigin = (() => {
+    if (process.env.NODE_ENV === "production" || !origin) return false;
+    try {
+      const parsed = new URL(origin);
+      return ["localhost", "127.0.0.1"].includes(parsed.hostname) &&
+        ["http:", "https:"].includes(parsed.protocol);
+    } catch {
+      return false;
+    }
+  })();
   const allowOpaqueOrigin = origin === "null" && process.env.AURA_ALLOW_NULL_ORIGIN === "true";
   const allowed = !origin || sameOrigin || allowedCorsOrigins.has(requestOrigin) || localDevelopmentOrigin || allowOpaqueOrigin;
 
