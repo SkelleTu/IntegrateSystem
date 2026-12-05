@@ -257,7 +257,11 @@ export async function runReplicaSync() {
 }
 
 export function startReplicaSyncScheduler() {
-  void runReplicaSync();
+  // Give the canonical Google Drive checkpoint time to finish after startup.
+  // If the maintenance lock is still held, the first replica attempt must not
+  // be lost for the entire five-minute interval.
+  const initialTimer = setTimeout(() => { void runReplicaSync(); }, 15000);
+  initialTimer.unref?.();
   const timer = setInterval(() => { void runReplicaSync(); }, intervalMs);
   timer.unref?.();
 }
