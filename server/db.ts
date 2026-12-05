@@ -119,6 +119,20 @@ try {
 }
 
 export const localSqlite = sqlJsDb;
+
+let maintenanceLock: string | null = null;
+export function tryAcquireMaintenanceLock(owner: string): boolean {
+  const key = String(owner || "").trim();
+  if (!key || maintenanceLock !== null) return false;
+  maintenanceLock = key;
+  return true;
+}
+export function releaseMaintenanceLock(owner: string): void {
+  if (maintenanceLock === String(owner || "").trim()) maintenanceLock = null;
+}
+export function isMaintenanceLocked(): boolean {
+  return maintenanceLock !== null;
+}
 // Production state is held in memory and checkpointed to Google Drive by the backup
 // scheduler. The Render filesystem is deliberately never used as database storage.
 export function persistLocalSqlite() {

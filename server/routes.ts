@@ -31,6 +31,8 @@ import { neonPool } from "./neon-db.js";
 import { ensureAuditTriggers } from "./db.js";
 import { NeonSessionStore } from "./neon-session-store.js";
 import { registerMarketingAIRoutes } from "./marketing-ai.js";
+import { registerAccountBranchesSqliteRoutes } from "./account-branches-sqlite";
+import { registerMarketingSqliteRoutes } from "./marketing-sqlite";
 
 const uploadStorage = multer.diskStorage({
   destination: (_req: any, _file: any, cb: any) => {
@@ -524,6 +526,11 @@ export async function registerRoutes(
       return res.status(503).json({ message: "Não foi possível validar o status da conta." });
     }
   });
+
+  // SQLite-backed master routes must be mounted after Express session and Passport.
+  // Registering them earlier leaves req.isAuthenticated unavailable and rejects valid owners.
+  registerAccountBranchesSqliteRoutes(app);
+  registerMarketingSqliteRoutes(app);
 
   passport.use(
     new LocalStrategy(async (username, password, done) => {
@@ -2654,6 +2661,18 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/products/snapshot", isAuthenticated, async (req, res) => {
+    try {
+      const user = req.user as any;
+      if (!hasAdminRole(user)) return res.status(403).json({ message: "Acesso restrito a administradores" });
+      const snapshot = await storage.getLatestStockSnapshot();
+      res.json(snapshot);
+    } catch (err: any) {
+      res.status(500).json({ message: err.message || "Erro ao buscar snapshot" });
+    }
+  });
+
+
   app.get("/api/products/:id", isAuthenticated, async (req, res) => {
     try {
       const p = await storage.getProduct(Number(req.params.id));
@@ -2741,17 +2760,6 @@ export async function registerRoutes(
       res.status(204).send();
     } catch (err: any) {
       res.status(500).json({ message: err.message || "Erro ao limpar estoque" });
-    }
-  });
-
-  app.get("/api/products/snapshot", isAuthenticated, async (req, res) => {
-    try {
-      const user = req.user as any;
-      if (!hasAdminRole(user)) return res.status(403).json({ message: "Acesso restrito a administradores" });
-      const snapshot = await storage.getLatestStockSnapshot();
-      res.json(snapshot);
-    } catch (err: any) {
-      res.status(500).json({ message: err.message || "Erro ao buscar snapshot" });
     }
   });
 
@@ -3584,113 +3592,16 @@ export async function registerRoutes(
     }
   });
 
+  // Legacy endpoint previously generated a fictitious XML and marked it as issued.
+  // All fiscal processing must pass through /api/fiscal/emitir/:saleId, which records
+  // simulated and SEFAZ-authorized outcomes separately.
   app.post("/api/sales/:id/emit-fiscal", isAuthenticated, async (req, res) => {
     const user = req.user as any;
     if (!hasAdminRole(user)) return res.status(403).json({ message: "Acesso restrito a administradores." });
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ message: "ID de venda inválido." });
-      const sale = await storage.getSale(id);
-      
-      if (!sale) return res.status(404).json({ message: "Venda não encontrada" });
-      if (!isSystemOwner(user)) {
-        const saleOwner = sale.userId ? await storage.getUser(Number(sale.userId)) : undefined;
-        if (!saleOwner || Number(saleOwner.enterpriseId) !== Number(user.enterpriseId)) {
-          return res.status(404).json({ message: "Venda não encontrada" });
-        }
-      }
-      if (!sale.customerTaxId) return res.status(400).json({ message: "CPF necessário para emissão" });
-
-      // Simulação de emissão (Estrutura completa NF-e / NFC-e)
-      const isNFCe = sale.fiscalType === "NFCe";
-      const mod = isNFCe ? "65" : "55";
-      const salePayments = await storage.getPayments(sale.id);
-      const simulatedKey = `35240100000000000191${mod}001${String(sale.id).padStart(9, '0')}123456789`;
-      
-      const simulatedXml = `<?xml version="1.0" encoding="UTF-8"?>
-<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
-  <NFe>
-    <infNFe Id="NFe${simulatedKey}" versao="4.00">
-      <ide>
-        <cUF>35</cUF>
-        <natOp>Venda de Mercadoria</natOp>
-        <mod>${mod}</mod>
-        <serie>1</serie>
-        <nNF>${sale.id}</nNF>
-        <dhEmi>${new Date().toISOString()}</dhEmi>
-        <tpImp>${isNFCe ? '4' : '1'}</tpImp>
-      </ide>
-      <emit>
-        <CNPJ>00000000000191</CNPJ>
-        <xNome>Barbearia &amp; Padaria SkelleTu</xNome>
-        <enderEmit>
-          <xLgr>Rua Exemplo</xLgr><nro>123</nro><xBairro>Centro</xBairro><cMun>3550308</cMun><xMun>SAO PAULO</xMun><UF>SP</UF>
-        </enderEmit>
-        <CRT>1</CRT>
-      </emit>
-      <dest>
-        <CPF>${sale.customerTaxId}</CPF>
-        <xNome>${sale.customerName || 'Consumidor Final'}</xNome>
-        ${!isNFCe ? `<enderDest><xLgr>${sale.customerAddress || ''}</xLgr><nro>SN</nro><xBairro>Bairro</xBairro><cMun>3550308</cMun><xMun>${sale.customerCity || ''}</xMun><UF>${sale.customerState || ''}</UF></enderDest>` : ''}
-      </dest>
-      <det nItem="1">
-        <prod>
-          <cProd>001</cProd>
-          <xProd>Serviço/Produto Geral</xProd>
-          <NCM>00000000</NCM>
-          <CFOP>${isNFCe ? '5102' : '5101'}</CFOP>
-          <uCom>UN</uCom>
-          <qCom>1.0000</qCom>
-          <vUnCom>${(sale.totalAmount/100).toFixed(2)}</vUnCom>
-          <vProd>${(sale.totalAmount/100).toFixed(2)}</vProd>
-        </prod>
-        <imposto>
-          <vTotTrib>${(sale.totalAmount * 0.1345 / 100).toFixed(2)}</vTotTrib>
-          <ICMS><ICMS00><orig>0</orig><CST>00</CST><modBC>3</modBC><vBC>${(sale.totalAmount/100).toFixed(2)}</vBC><pICMS>18.00</pICMS><vICMS>${(sale.totalAmount * 0.18 / 100).toFixed(2)}</vICMS></ICMS00></ICMS>
-        </imposto>
-      </det>
-      <total>
-        <ICMSTot>
-          <vBC>${(sale.totalAmount/100).toFixed(2)}</vBC><vICMS>${(sale.totalAmount * 0.18 / 100).toFixed(2)}</vICMS>
-          <vProd>${(sale.totalAmount/100).toFixed(2)}</vProd><vNF>${(sale.totalAmount/100).toFixed(2)}</vNF>
-        </ICMSTot>
-      </total>
-      <transp><modFrete>9</modFrete></transp>
-      <pag>
-        ${(await storage.getPayments(sale.id)).map((p: any) => {
-          const tPag = p.method === "cash" ? "01"
-            : p.method === "card" ? "03"
-            : p.method === "pix" ? "17"
-            : p.method === "credit_internal" ? "05"
-            : "99";
-          return `<detPag><indPag>0</indPag><tPag>${tPag}</tPag><vPag>${(Number(p.amount)/100).toFixed(2)}</vPag></detPag>`;
-        }).join("")}
-        ${(() => {
-          const paid = (salePayments || []).reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
-          const change = paid - Number(sale.totalAmount || 0);
-          return change > 0 ? `<vTroco>${(change/100).toFixed(2)}</vTroco>` : "";
-        })()}
-      </pag>
-    </infNFe>
-    <Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>...</Signature>
-  </NFe>
-</nfeProc>`;
-      
-      const updatedSale = await storage.updateSaleFiscal(sale.id, {
-        fiscalStatus: "issued",
-        fiscalKey: simulatedKey,
-        fiscalXml: simulatedXml
-      });
-
-      res.json({ 
-        message: "Simulação de emissão concluída", 
-        key: simulatedKey,
-        status: "issued",
-        sale: updatedSale
-      });
-    } catch (err) {
-      res.status(500).json({ message: "Erro na simulação fiscal" });
-    }
+    return res.status(410).json({
+      code: "LEGACY_FISCAL_ENDPOINT_DISABLED",
+      message: "Endpoint legado desativado para impedir falsa autorização fiscal. Utilize /api/fiscal/emitir/:saleId.",
+    });
   });
 
   app.get("/api/transactions", isAuthenticated, async (req, res) => {

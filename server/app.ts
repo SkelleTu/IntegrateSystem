@@ -25,8 +25,6 @@ import { registerMcpCompatibilityController, runMcpCompatibilityCheck } from "./
 import { getRuntimeObservability } from "./runtime-observability";
 import { registerCreditInternalRoutes, ensureCreditInternalSchema } from "./credit-internal";
 import { registerCreditInternalSqliteRoutes } from "./credit-internal-sqlite";
-import { registerAccountBranchesSqliteRoutes } from "./account-branches-sqlite";
-import { registerMarketingSqliteRoutes } from "./marketing-sqlite";
 import { getDatabaseBackupStatus, getDatabaseBackupConfig } from "./databaseManager";
 import { startReplicaSyncScheduler, getReplicaSyncStatus } from "./replicaSync";
 
@@ -301,10 +299,6 @@ export async function initApp() {
         reason: creditSchemaError?.code || "schema-bootstrap-failed",
       });
     }
-    // Canonical SQLite feature routes are registered before legacy PostgreSQL feature routes.
-    // The legacy handlers remain as compatibility fallback but never override the SQLite authority.
-    registerAccountBranchesSqliteRoutes(app);
-    registerMarketingSqliteRoutes(app);
     await registerRoutes(httpServer, app);
 
     // Browser renderer telemetry must run after Passport session middleware.

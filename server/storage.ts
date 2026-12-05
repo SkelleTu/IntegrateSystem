@@ -823,23 +823,35 @@ export class DatabaseStorage implements IStorage {
       }
       const creditPayments = paymentsData.filter((payment: any) => String(payment.method) === "credit_internal");
       let creditCustomer: any = null;
-      let creditDueAt: Date | null = null;
+      let creditDueAt: number | null = null;
       if (creditPayments.length > 0) {
         if (!creditContext?.customerId) throw new Error("Crédito Interno exige cliente vinculado.");
         if (creditPayments.length !== 1) throw new Error("A venda pode ter somente um lançamento de Crédito Interno.");
         const creditAmount = Number(creditPayments[0].amount || 0);
-        const customerResult: any = await database.execute(sql`SELECT * FROM credit_internal_customers WHERE id = ${creditContext.customerId} AND enterprise_id = ${creditContext?.enterpriseId || 0} FOR UPDATE`);
-        creditCustomer = customerResult.rows?.[0];
-        if (!creditCustomer) throw new Error("Cliente de Crédito Interno não encontrado para este estabelecimento.");
-        const openResult: any = await database.execute(sql`SELECT COALESCE(SUM(amount_cents-paid_cents),0) AS open FROM credit_internal_purchases WHERE enterprise_id = ${creditContext?.enterpriseId || 0} AND customer_id = ${creditContext.customerId} AND status <> 'paid'`);
-        const authResult: any = await database.execute(sql`SELECT COALESCE(SUM(extra_limit_cents),0) AS extra FROM credit_internal_authorizations WHERE enterprise_id = ${creditContext?.enterpriseId || 0} AND customer_id = ${creditContext.customerId} AND valid_until >= NOW()`);
-        const openDebt = Number(openResult.rows?.[0]?.open || 0);
-        const extraLimit = Number(authResult.rows?.[0]?.extra || 0);
-        const available = Math.max(0, Number(creditCustomer.credit_limit_cents || 0) + extraLimit - openDebt);
-        if (String(creditCustomer.status) === "blocked" && extraLimit <= 0) throw new Error("Crédito bloqueado. É necessária autorização excepcional da Conta Mestre.");
+        const enterpriseId = Number(creditContext.enterpriseId || 0);
+        const customerResult = localSqlite.exec(
+          "SELECT credit_limit_cents,status,payment_cycle_days FROM credit_internal_customers WHERE id=? AND enterprise_id=? LIMIT 1",
+          [creditContext.customerId, enterpriseId],
+        );
+        const customerRow = customerResult[0]?.values?.[0];
+        if (!customerRow) throw new Error("Cliente de Crédito Interno não encontrado para este estabelecimento.");
+        creditCustomer = {
+          credit_limit_cents: Number(customerRow[0] || 0),
+          status: String(customerRow[1] || "good"),
+          payment_cycle_days: Number(customerRow[2] || 30),
+        };
+        const openDebt = Number(localSqlite.exec(
+          "SELECT COALESCE(SUM(amount_cents-paid_cents),0) FROM credit_internal_purchases WHERE enterprise_id=? AND customer_id=? AND status <> 'paid'",
+          [enterpriseId, creditContext.customerId],
+        )[0]?.values?.[0]?.[0] || 0);
+        const extraLimit = Number(localSqlite.exec(
+          "SELECT COALESCE(SUM(extra_limit_cents),0) FROM credit_internal_authorizations WHERE enterprise_id=? AND customer_id=? AND valid_until>=?",
+          [enterpriseId, creditContext.customerId, Date.now()],
+        )[0]?.values?.[0]?.[0] || 0);
+        const available = Math.max(0, creditCustomer.credit_limit_cents + extraLimit - openDebt);
+        if (creditCustomer.status === "blocked" && extraLimit <= 0) throw new Error("Crédito bloqueado. É necessária autorização excepcional da Conta Mestre.");
         if (creditAmount <= 0 || creditAmount > available) throw new Error(`Limite de Crédito Interno insuficiente. Disponível: R$ ${(available / 100).toFixed(2)}`);
-        creditDueAt = new Date();
-        creditDueAt.setDate(creditDueAt.getDate() + Number(creditCustomer.payment_cycle_days || 30));
+        creditDueAt = Date.now() + creditCustomer.payment_cycle_days * 86400000;
       }
       for (const item of items) {
         const numericItemId = Number(item.itemId);
@@ -857,11 +869,17 @@ export class DatabaseStorage implements IStorage {
       if (!insertedSale) throw new Error("Não foi possível obter a venda recém-criada.");
       if (creditCustomer && creditDueAt) {
         const creditAmount = Number(creditPayments[0].amount);
-        const creditResult: any = await database.execute(sql`INSERT INTO credit_internal_purchases (enterprise_id,customer_id,sale_id,description,amount_cents,due_at,status,notes) VALUES (${creditContext?.enterpriseId || 0},${creditContext!.customerId},${insertedSale.id},${"Venda PDV #" + insertedSale.id},${creditAmount},${creditDueAt},'open',${"Forma de pagamento: Crédito Interno"}) RETURNING id`);
-        const creditPurchaseId = Number(creditResult.rows?.[0]?.id);
+        const enterpriseId = Number(creditContext?.enterpriseId || 0);
+        localSqlite.run(
+          "INSERT INTO credit_internal_purchases (enterprise_id,customer_id,sale_id,description,amount_cents,due_at,status,notes,purchased_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          [enterpriseId, creditContext!.customerId, insertedSale.id, "Venda PDV #" + insertedSale.id, creditAmount, creditDueAt, "open", "Forma de pagamento: Crédito Interno", Date.now()],
+        );
+        const creditPurchaseId = Number(localSqlite.exec("SELECT last_insert_rowid()")[0]?.values?.[0]?.[0] || 0);
         if (!creditPurchaseId) throw new Error("Não foi possível criar a obrigação de Crédito Interno.");
-        await database.execute(sql`UPDATE sales SET credit_customer_id = ${creditContext!.customerId}, credit_purchase_id = ${creditPurchaseId} WHERE id = ${insertedSale.id}`);
-        await database.execute(sql`INSERT INTO credit_internal_audit(enterprise_id,customer_id,actor_user_id,action,details) VALUES (${creditContext?.enterpriseId || 0},${creditContext!.customerId},${sale.userId || null},'credit.purchase_created',${JSON.stringify({purchaseId:creditPurchaseId,saleId:insertedSale.id,amountCents:creditAmount,dueAt:creditDueAt.toISOString()})}::jsonb)`);
+        localSqlite.run(
+          "INSERT INTO credit_internal_audit (enterprise_id,customer_id,actor_user_id,action,details,created_at) VALUES (?,?,?,?,?,?)",
+          [enterpriseId, creditContext!.customerId, sale.userId || null, "credit.purchase_created", JSON.stringify({purchaseId:creditPurchaseId,saleId:insertedSale.id,amountCents:creditAmount,dueAt:creditDueAt}), Date.now()],
+        );
       }
       runtimeEvent("sale-created", `Venda #${insertedSale.id} criada`, {
         phase: "sale", saleId: insertedSale.id, cashRegisterId: sale.cashRegisterId ?? null,
@@ -1154,13 +1172,18 @@ export class DatabaseStorage implements IStorage {
           }
         }
 
-        const creditPurchaseResult: any = await transaction.execute(sql`SELECT id,paid_cents,status FROM credit_internal_purchases WHERE sale_id = ${id} LIMIT 1 FOR UPDATE`);
-        const creditPurchase = creditPurchaseResult.rows?.[0];
-        if (creditPurchase && Number(creditPurchase.paid_cents || 0) > 0) {
+        const creditPurchaseRow = localSqlite.exec(
+          "SELECT id,paid_cents,status FROM credit_internal_purchases WHERE sale_id=? LIMIT 1",
+          [id],
+        )[0]?.values?.[0];
+        const creditPurchase = creditPurchaseRow
+          ? { id: Number(creditPurchaseRow[0]), paid_cents: Number(creditPurchaseRow[1] || 0), status: String(creditPurchaseRow[2] || "") }
+          : null;
+        if (creditPurchase && creditPurchase.paid_cents > 0) {
           throw new Error("A venda possui Crédito Interno já pago; faça o estorno financeiro do recebimento antes de cancelar esta venda.");
         }
         if (creditPurchase) {
-          await transaction.execute(sql`UPDATE credit_internal_purchases SET status = 'cancelled' WHERE id = ${Number(creditPurchase.id)}`);
+          localSqlite.run("UPDATE credit_internal_purchases SET status='cancelled' WHERE id=?", [creditPurchase.id]);
         }
         const salePayments = await transaction.select().from(payments).where(eq(payments.saleId, id));
         const businessType = await getBusinessTypeForUser(transaction, sale.userId);

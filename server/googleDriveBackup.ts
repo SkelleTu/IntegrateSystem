@@ -1,7 +1,7 @@
 import fs from "fs";
 import { createHash } from "node:crypto";
 import path from "path";
-import { localSqlite } from "./db";
+import { localSqlite, tryAcquireMaintenanceLock, releaseMaintenanceLock, isMaintenanceLocked } from "./db";
 
 const DEFAULT_BACKUP_DIR = "G:\\Meu Drive\\Aura System - Backups\\Banco de Dados\\sqlite";
 const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform === "win32" ? DEFAULT_BACKUP_DIR : "");
@@ -283,14 +283,15 @@ export async function getGoogleDriveBackupStatusDetailed(): Promise<GoogleDriveB
 }
 
 export async function backupSqliteToGoogleDrive(): Promise<string | null> {
+  if (!tryAcquireMaintenanceLock("google-drive-backup")) return null;
   lastAttemptAt = Date.now();
 
-  if (!configured()) {
-    lastErrorMessage = "Google Drive OAuth ou pasta de backup não configurados em produção.";
-    return null;
-  }
-
   try {
+    if (!configured()) {
+      lastErrorMessage = "Google Drive OAuth ou pasta de backup não configurados em produção.";
+      return null;
+    }
+
     const token = await accessToken();
     const exportedBytes = localSqlite.export();
     const exported = Buffer.from(exportedBytes.buffer as ArrayBuffer, exportedBytes.byteOffset, exportedBytes.byteLength);
@@ -331,6 +332,8 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     lastErrorMessage = error?.message || String(error);
     console.warn("[GOOGLE DRIVE BACKUP] Falha na sincronização:", lastErrorMessage);
     return null;
+  } finally {
+    releaseMaintenanceLock("google-drive-backup");
   }
 }
 
@@ -341,7 +344,7 @@ export function startGoogleDriveBackupScheduler() {
   void backupSqliteToGoogleDrive().finally(() => { running = false; });
 
   timer = setInterval(() => {
-    if (running) return;
+    if (running || isMaintenanceLocked()) return;
 
     const now = Date.now();
     const retryDelay = driveWasUnavailable ? RETRY_UNAVAILABLE_MS : BACKUP_INTERVAL_MS;

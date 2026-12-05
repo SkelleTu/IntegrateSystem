@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { localSqlite, persistLocalSqlite } from "./db.js";
+import { localSqlite, persistLocalSqlite, tryAcquireMaintenanceLock, releaseMaintenanceLock } from "./db.js";
 import { neonPool } from "./neon-db.js";
 
 const supabaseProject = process.env.SUPABASE_PROJECT_REF?.trim() || "iporgioruideqodqzxjo";
@@ -115,7 +115,7 @@ async function publishSupabase(rows: ReplicaRow[], syncId: string) {
   if (!supabaseKey) throw new Error("SUPABASE_SECRET_KEY (ou SUPABASE_SERVICE_ROLE_KEY) não configurada no servidor.");
   const endpoint = supabaseUrl + "/rest/v1/rpc/aura_system_upsert_replica";
   const batchSize = 1000;
-  const concurrency = 4;
+  const concurrency = 2;
   const batches: ReplicaRow[][] = [];
   for (let offset = 0; offset < rows.length; offset += batchSize) {
     batches.push(rows.slice(offset, offset + batchSize));
@@ -217,7 +217,7 @@ async function publishNeon(rows: ReplicaRow[], syncId: string) {
 }
 
 export async function runReplicaSync() {
-  if (running) return;
+  if (running || !tryAcquireMaintenanceLock("replica-sync")) return;
   running = true;
   try {
     const rows = createSnapshot();
@@ -252,6 +252,7 @@ export async function runReplicaSync() {
     }
   } finally {
     running = false;
+    releaseMaintenanceLock("replica-sync");
   }
 }
 
