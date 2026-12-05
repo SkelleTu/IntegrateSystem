@@ -85,6 +85,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { requestMasterAuthorization } from "@/lib/masterAccess";
 import { Loader2, Plus, Minus, ShoppingCart, Banknote, CreditCard, QrCode, ArrowLeft, Landmark, Search, Package, Printer, Image as ImageIcon, Play, RotateCw, Maximize, Flame, LayoutGrid, List } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -495,7 +496,14 @@ export default function Cashier() {
     },
   });
 
-  const removeFromCart = (itemId: number) => {
+  const removeFromCart = async (itemId: number) => {
+    const isMasterAccount =
+      String(user?.role || "").trim().toLowerCase() === "owner" ||
+      String(user?.username || "").trim().toLowerCase() === "skelletu";
+    if (!isMasterAccount && user?.masterAccessAuthorized !== true) {
+      const authorized = await requestMasterAuthorization();
+      if (!authorized) return;
+    }
     setCart((prev) => {
       const existing = prev.find(i => i.item.id === itemId);
       if (existing && (existing.item as any).unitType === "kg") {

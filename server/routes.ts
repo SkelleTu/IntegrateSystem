@@ -596,7 +596,7 @@ export async function registerRoutes(
       const module = moduleForApiPath(req.path);
       if (!module) return next();
       if (/\/(cancel|cancelar)(\/|$)/i.test(req.path) && !isMasterAccount(user)) {
-        return res.status(403).json({code:"MASTER_AUTHORIZATION_REQUIRED",requiresMasterAuthorization:true,message:"Esta ação exige autorização temporária da Conta Mestre."});
+        return res.status(403).json({code:"MASTER_PASSWORD_REQUIRED",requiresMasterAuthorization:true,message:"Esta ação exige autorização temporária da Conta Mestre."});
       }
       const action = actionForApiRequest(String(req.method || "GET").toUpperCase(), req.path);
       if (!sqlitePermissionAllows(permissions, module, action)) {
