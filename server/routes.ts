@@ -3712,7 +3712,7 @@ export async function registerRoutes(
     }
     res.json(log);
   });
-  app.post("/api/tickets/:id/items", async (req, res) => {
+  app.post("/api/tickets/:id/items", isAuthenticated, async (req, res) => {
     try {
       const { items } = req.body;
       const ticket = await storage.updateTicketItems(Number(req.params.id), items);
