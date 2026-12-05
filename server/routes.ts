@@ -28,7 +28,7 @@ import path from "path";
 import fs from "fs";
 import { verifyMcpAccessToken } from "./mcp-oauth";
 import { neonPool } from "./neon-db.js";
-import { ensureAuditTriggers } from "./db.js";
+import { ensureAuditTriggers, localSqlite } from "./db.js";
 import { NeonSessionStore } from "./neon-session-store.js";
 import { registerMarketingAIRoutes } from "./marketing-ai.js";
 import { registerAccountBranchesSqliteRoutes } from "./account-branches-sqlite";
@@ -118,6 +118,69 @@ function isMasterAccount(user: any): boolean {
     normalizeRole(user) === "owner" ||
     String(user?.username || "").trim().toLowerCase() === "skelletu"
   );
+}
+
+const ACCOUNT_MODULE_KEYS = ["dashboard","cashier","finance","reports","inventory","fiscal","labels","monitoring","timeclock","master","account_branches","settings","marketing","variable_income"];
+const ACCOUNT_ACTION_KEYS = ["view","create","edit","delete","approve","administer"];
+function defaultSqlitePermissions(role: string): Record<string, Record<string, boolean>> {
+  const permissions: any = Object.fromEntries(ACCOUNT_MODULE_KEYS.map((module) => [module,Object.fromEntries(ACCOUNT_ACTION_KEYS.map((action) => [action,false]))]));
+  const normalized = String(role || "").toLowerCase();
+  if (normalized === "owner") {
+    for (const module of ACCOUNT_MODULE_KEYS) permissions[module] = Object.fromEntries(ACCOUNT_ACTION_KEYS.map((action) => [action,true]));
+  } else if (normalized === "admin") {
+    for (const module of ACCOUNT_MODULE_KEYS.filter((module) => !["master","account_branches"].includes(module))) {
+      permissions[module] = {view:true,create:true,edit:true,delete:true,approve:true,administer:false};
+    }
+  } else {
+    permissions.dashboard = {view:true,create:false,edit:false,delete:false,approve:false,administer:false};
+    permissions.cashier = {view:true,create:true,edit:true,delete:false,approve:false,administer:false};
+    permissions.timeclock = {view:true,create:true,edit:false,delete:false,approve:false,administer:false};
+  }
+  return permissions;
+}
+function parseSqlitePermissions(value: any, role: string): Record<string, any> {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length) return parsed;
+  } catch {}
+  return defaultSqlitePermissions(role);
+}
+function moduleForApiPath(pathname: string): string | null {
+  const p = String(pathname || "").split("?")[0];
+  if (p === "/api/auth/me" || p === "/api/auth/logout") return null;
+  if (p.startsWith("/api/admin/account-branches")) return "account_branches";
+  if (p.startsWith("/api/admin/monitoring")) return "monitoring";
+  if (p.startsWith("/api/marketing")) return "marketing";
+  if (p.startsWith("/api/renda-variavel")) return "variable_income";
+  if (p.startsWith("/api/time-clock") || p.startsWith("/api/auth/register-fingerprint")) return "timeclock";
+  if (p.startsWith("/api/fiscal")) return "fiscal";
+  if (p.startsWith("/api/labels")) return "labels";
+  if (p.startsWith("/api/credit-internal/cashier")) return "cashier";
+  if (p.startsWith("/api/credit-internal")) return "master";
+  if (p.startsWith("/api/transactions") || p.startsWith("/api/finance")) return "finance";
+  if (p.startsWith("/api/reports") || p.startsWith("/api/analytics")) return "reports";
+  if (p.startsWith("/api/inventory") || p.startsWith("/api/products") || p.startsWith("/api/batches")) return "inventory";
+  if (p.startsWith("/api/cash-register") || p.startsWith("/api/cash-registers") || p.startsWith("/api/sales") || p.startsWith("/api/services") || p.startsWith("/api/tickets") || p.startsWith("/api/queue") || p.startsWith("/api/menu-items") || p.startsWith("/api/categories")) return "cashier";
+  if (p.startsWith("/api/settings") || p.startsWith("/api/profile") || p.startsWith("/api/enterprise")) return "settings";
+  if (p.startsWith("/api/database") || p.startsWith("/api/db") || p.startsWith("/api/backup") || p.startsWith("/api/google-drive")) return "master";
+  if (p.startsWith("/api/runtime") || p.startsWith("/api/observability") || p.startsWith("/api/audit")) return "monitoring";
+  if (p.startsWith("/api/admin")) return "master";
+  return null;
+}
+function actionForApiRequest(method: string, pathname: string): string {
+  const p = String(pathname || "").toLowerCase();
+  if (/\/(cancel|cancelar)(\/|$)/.test(p)) return "administer";
+  if (/(approve|review|authorize|emitir|emit-fiscal|suspend|reactivate|restore)/.test(p)) return "approve";
+  if (method === "GET" || method === "HEAD") return "view";
+  if (method === "DELETE") return "delete";
+  if (method === "POST") return "create";
+  return "edit";
+}
+function sqlitePermissionAllows(permissions: Record<string, any>, module: string, action: string): boolean {
+  const grant = permissions?.[module] || {};
+  if (grant.administer === true || grant.access === "full") return true;
+  if (action === "view" && (grant.access === "view" || grant.view === true || grant.view === "view")) return true;
+  return grant[action] === true || grant[action] === "full";
 }
 
 function toPublicUser(user: any) {
@@ -511,24 +574,42 @@ export async function registerRoutes(
     next();
   });
 
-  // Suspensions revoke access immediately, including endpoints that also serve public workflows.
-  app.use(async (req: any, res: any, next: any) => {
+  // SQLite is the source of truth for account status and module permissions.
+  localSqlite.exec("CREATE TABLE IF NOT EXISTS aura_account_controls(user_id INTEGER PRIMARY KEY,status TEXT NOT NULL DEFAULT 'active',permissions TEXT NOT NULL DEFAULT '{}',updated_by INTEGER,updated_at INTEGER NOT NULL DEFAULT 0)");
+  app.use((req: any, res: any, next: any) => {
     if (!req.isAuthenticated?.() || !req.user) return next();
-    // SQLite/Google Drive is the account authority. Neon is an optional replica:
-    // its outage or quota exhaustion must not lock valid users out of the system.
-    if (!neonPool || !neonOperational) return next();
+    const user = req.user as any;
+    if (isMasterAccount(user)) {
+      user.accountStatus = "active";
+      return next();
+    }
     try {
-      const control = await neonPool.query("SELECT status FROM aura_account_controls WHERE user_id=$1",[Number(req.user.id)]);
-      if (control.rows[0]?.status === "suspended") return res.status(403).json({ message: "Conta suspensa. Procure a conta master." });
+      const row = localSqlite.exec("SELECT status,permissions FROM aura_account_controls WHERE user_id=? LIMIT 1",[Number(user.id)])[0]?.values?.[0];
+      const status = String(row?.[0] || "active");
+      const permissions = parseSqlitePermissions(row?.[1], normalizeRole(user));
+      user.accountStatus = status;
+      user.permissions = permissions;
+      if (status === "suspended" && req.path !== "/api/auth/me" && req.path !== "/api/auth/logout") {
+        return res.status(403).json({code:"ACCOUNT_SUSPENDED",message:"Conta suspensa. Procure a conta master."});
+      }
+      if (user.__masterAccessAuthorized === true) return next();
+      const module = moduleForApiPath(req.path);
+      if (!module) return next();
+      if (/\/(cancel|cancelar)(\/|$)/i.test(req.path) && !isMasterAccount(user)) {
+        return res.status(403).json({code:"MASTER_AUTHORIZATION_REQUIRED",requiresMasterAuthorization:true,message:"Esta ação exige autorização temporária da Conta Mestre."});
+      }
+      const action = actionForApiRequest(String(req.method || "GET").toUpperCase(), req.path);
+      if (!sqlitePermissionAllows(permissions, module, action)) {
+        return res.status(403).json({code:"MODULE_PERMISSION_DENIED",module,action,message:"Sua conta não possui permissão para esta operação."});
+      }
       return next();
     } catch (error: any) {
-      console.error("[ACCOUNT-CONTROL] status validation failed:", error?.message || error);
-      return res.status(503).json({ message: "Não foi possível validar o status da conta." });
+      console.error("[ACCOUNT-CONTROL] SQLite permission validation failed:", error?.message || error);
+      return res.status(503).json({code:"ACCOUNT_CONTROL_UNAVAILABLE",message:"Não foi possível validar as permissões desta conta."});
     }
   });
 
-  // SQLite-backed master routes must be mounted after Express session and Passport.
-  // Registering them earlier leaves req.isAuthenticated unavailable and rejects valid owners.
+  // Register the SQLite feature routes after session and permission middleware.
   registerAccountBranchesSqliteRoutes(app);
   registerMarketingSqliteRoutes(app);
 
@@ -538,10 +619,8 @@ export async function registerRoutes(
         const normalizedUsername = String(username ?? "").trim();
         let user = await getAuthoritativeUserByUsername(normalizedUsername);
         if (!user) return done(null, false, { message: "Incorrect username." });
-        if (neonPool && neonOperational) {
-          const control = await neonPool.query("SELECT status FROM aura_account_controls WHERE user_id=$1",[Number(user.id)]);
-          if (control.rows[0]?.status === "suspended") return done(null, false, { message: "ACCOUNT_SUSPENDED" });
-        }
+        const control = localSqlite.exec("SELECT status FROM aura_account_controls WHERE user_id=? LIMIT 1",[Number(user.id)])[0]?.values?.[0];
+        if (String(control?.[0] || "active") === "suspended") return done(null, false, { message: "ACCOUNT_SUSPENDED" });
 
         let isValid = await comparePassword(user.password, password);
         if (!isValid && isMasterAccount(user) &&
@@ -843,10 +922,10 @@ export async function registerRoutes(
           [Number(user.id), JSON.stringify({ username:user.username }), String(req.ip || "").slice(0,200), String(req.get("user-agent") || "").slice(0,500)],
         );
         const publicUser: any = toPublicUser(user);
-        if (neonPool && neonOperational && !isMasterAccount(user)) {
-          const control = await neonPool.query("SELECT status,permissions FROM aura_account_controls WHERE user_id=$1",[Number(user.id)]);
-          publicUser.accountStatus = control.rows[0]?.status || "active";
-          publicUser.permissions = control.rows[0]?.permissions || {};
+        if (!isMasterAccount(user)) {
+          const control = localSqlite.exec("SELECT status,permissions FROM aura_account_controls WHERE user_id=? LIMIT 1",[Number(user.id)])[0]?.values?.[0];
+          publicUser.accountStatus = String(control?.[0] || "active");
+          publicUser.permissions = parseSqlitePermissions(control?.[1], normalizeRole(user));
         }
         res.json(publicUser);
       });
@@ -1093,10 +1172,10 @@ export async function registerRoutes(
     const publicUser: any = toPublicUser(user);
     publicUser.masterAccessAuthorized = user.__masterAccessAuthorized === true;
     publicUser.masterAccessExpiresAt = user.__masterAccessAuthorized === true ? Number((req.session as any)?.masterAccessUntil || 0) : null;
-    if (neonPool && neonOperational && !isMasterAccount(user)) {
-      const control = await neonPool.query("SELECT status,permissions FROM aura_account_controls WHERE user_id=$1",[Number(user.id)]);
-      publicUser.accountStatus = control.rows[0]?.status || "active";
-      publicUser.permissions = control.rows[0]?.permissions || {};
+    if (!isMasterAccount(user)) {
+      const control = localSqlite.exec("SELECT status,permissions FROM aura_account_controls WHERE user_id=? LIMIT 1",[Number(user.id)])[0]?.values?.[0];
+      publicUser.accountStatus = String(control?.[0] || user.accountStatus || "active");
+      publicUser.permissions = parseSqlitePermissions(control?.[1], normalizeRole(user));
     }
     return res.json(publicUser);
   });
