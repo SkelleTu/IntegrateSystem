@@ -267,24 +267,26 @@ export async function initApp() {
 
     await enableDurableRuntimePersistence();
 
-    // Start replica publication only after the canonical Google Drive SQLite
-    // checkpoint has been restored and durable runtime persistence is active.
-    startReplicaSyncScheduler();
-    runtimeEvent("database-replica", "Fila persistente iniciada após restauração da base canônica SQLite/Google Drive", {
-      phase: "initialization",
-      intervalMs: Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 300000),
-    });
-
-    runtimeEvent("database-ready", "Banco de dados inicializado", {
+    runtimeEvent("database-ready", "Banco de dados SQLite inicializado", {
       phase: "initialization",
       progress: 25,
     });
 
+    // The first durable SQLite checkpoint has priority over replica publication.
+    // This avoids holding the maintenance lock on a potentially slow replica request
+    // while the canonical Google Drive backup is still waiting to start.
     startGoogleDriveBackupScheduler();
-
-    runtimeEvent("backup-scheduler-ready", "Agendador de backup inicializado", {
+    runtimeEvent("backup-scheduler-ready", "Backup prioritário do SQLite/Google Drive iniciado", {
       phase: "initialization",
       progress: 30,
+    });
+
+    // Replica publication starts after the canonical backup has acquired the lock;
+    // if it is still running, the replica worker safely waits for the next interval.
+    startReplicaSyncScheduler();
+    runtimeEvent("database-replica", "Fila persistente iniciada após o agendamento prioritário do backup SQLite/Google Drive", {
+      phase: "initialization",
+      intervalMs: Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 300000),
     });
 
     try {
