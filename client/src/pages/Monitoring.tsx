@@ -1,9 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { format } from "date-fns";
-import { ptBR } from "date-fns/locale";
 import { Activity, Calendar, Clock, Globe, LogIn, LogOut, Monitor } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
+
+const SAO_PAULO_TIME_ZONE = "America/Sao_Paulo";
+function formatSaoPaulo(value: Date | string | number, options: Intl.DateTimeFormatOptions = {}) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: SAO_PAULO_TIME_ZONE, ...options }).format(date);
+}
+function saoPauloDateKey(value: Date | string | number) {
+  return formatSaoPaulo(value, { year: "numeric", month: "2-digit", day: "2-digit" });
+}
 
 export default function Monitoring() {
   const { data: monitoring, isLoading } = useQuery<any>({
@@ -44,8 +52,8 @@ export default function Monitoring() {
                         <div>
                           <p className="font-black text-white uppercase">{session.username}</p>
                           <div className="flex items-center gap-3 text-[10px] font-bold text-zinc-500 uppercase mt-1">
-                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), "dd MMM yyyy", { locale: ptBR }) : "Data não registrada"}</span>
-                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), "HH:mm:ss") : "—"}</span>
+                            <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {session.createdAt ? formatSaoPaulo(session.createdAt, { day: "2-digit", month: "short", year: "numeric" }) : "Data não registrada"}</span>
+                            <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {session.createdAt ? formatSaoPaulo(session.createdAt, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}</span>
                           </div>
                         </div>
                       </div>
@@ -65,7 +73,7 @@ export default function Monitoring() {
             <CardContent className="space-y-4">
               <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                 <span className="text-[10px] font-black uppercase text-zinc-500">Acessos Hoje</span>
-                <span className="text-2xl font-black text-white">{sessions.filter((s:any) => s.createdAt && new Date(s.createdAt).toDateString() === new Date().toDateString()).length}</span>
+                <span className="text-2xl font-black text-white">{sessions.filter((s:any) => s.createdAt && saoPauloDateKey(s.createdAt) === saoPauloDateKey(Date.now())).length}</span>
               </div>
               <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                 <span className="text-[10px] font-black uppercase text-zinc-500">Usuários Ativos</span>

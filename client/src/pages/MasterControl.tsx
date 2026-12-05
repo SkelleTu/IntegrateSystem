@@ -1,8 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest } from "@/lib/queryClient";
-import { format } from "date-fns";
-import { ptBR } from "date-fns/locale";
 import { 
   Users, 
   LogIn, 
@@ -19,6 +17,16 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+
+const SAO_PAULO_TIME_ZONE = "America/Sao_Paulo";
+function formatSaoPaulo(value: Date | string | number, options: Intl.DateTimeFormatOptions = {}) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: SAO_PAULO_TIME_ZONE, ...options }).format(date);
+}
+function saoPauloDateKey(value: Date | string | number) {
+  return formatSaoPaulo(value, { year: "numeric", month: "2-digit", day: "2-digit" });
+}
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import luxuryBg from "@assets/stock_images/professional_busines_cc21c314.jpg";
@@ -176,7 +184,7 @@ export default function MasterControl() {
                         {device.current && <Badge className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Este dispositivo</Badge>}
                       </div>
                       <p className="text-[11px] text-zinc-500 mt-1">
-                        {device.ipAddress || "IP não registrado"} · {device.createdAt ? format(new Date(device.createdAt), "dd/MM/yyyy HH:mm") : "Sessão anterior"}
+                        {device.ipAddress || "IP não registrado"} · {device.createdAt ? formatSaoPaulo(device.createdAt, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Sessão anterior"}
                       </p>
                     </div>
                     {!device.current && (
@@ -215,8 +223,8 @@ export default function MasterControl() {
                             <div>
                               <p className="font-black text-white uppercase tracking-tighter">{session.username}</p>
                               <div className="flex items-center gap-3 text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">
-                                <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), 'dd MMM yyyy', { locale: ptBR }) : 'Data não registrada'}</span>
-                                <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {session.createdAt ? format(new Date(session.createdAt), 'HH:mm:ss') : '—'}</span>
+                                <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {session.createdAt ? formatSaoPaulo(session.createdAt, { day: "2-digit", month: "short", year: "numeric" }) : 'Data não registrada'}</span>
+                                <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {session.createdAt ? formatSaoPaulo(session.createdAt, { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : '—'}</span>
                               </div>
                             </div>
                           </div>
@@ -243,7 +251,7 @@ export default function MasterControl() {
                   <CardContent className="space-y-4">
                     <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                       <span className="text-[10px] font-black uppercase text-zinc-500">Acessos Hoje</span>
-                      <span className="text-2xl font-black text-white">{monitoring?.sessions.filter((s: any) => s.createdAt && new Date(s.createdAt).toDateString() === new Date().toDateString()).length}</span>
+                      <span className="text-2xl font-black text-white">{monitoring?.sessions.filter((s: any) => s.createdAt && saoPauloDateKey(s.createdAt) === saoPauloDateKey(Date.now())).length}</span>
                     </div>
                     <div className="flex justify-between items-center p-4 bg-black/40 rounded-xl">
                       <span className="text-[10px] font-black uppercase text-zinc-500">Usuários Ativos</span>
@@ -289,7 +297,7 @@ export default function MasterControl() {
                   <CardHeader className="border-b border-white/5 bg-black/20 flex flex-row items-center justify-between">
                     <div>
                       <CardTitle className="text-xl font-black uppercase tracking-tighter text-white">{ent.name}</CardTitle>
-                      <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">Cadastrado em {format(new Date(ent.createdAt), 'dd/MM/yyyy')}</p>
+                      <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">Cadastrado em {formatSaoPaulo(ent.createdAt, { day: "2-digit", month: "2-digit", year: "numeric" })}</p>
                     </div>
                     <Badge variant="outline" className="border-primary/20 text-primary font-black uppercase tracking-widest text-[10px]">ID: {ent.id}</Badge>
                   </CardHeader>

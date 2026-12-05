@@ -142,7 +142,7 @@ export default function TimeClock() {
           <div className="hidden md:flex items-center gap-3 px-6 py-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-md">
             <Clock className="w-4 h-4 text-primary animate-pulse" />
             <span className="text-white font-black italic uppercase text-xs tracking-widest">
-              {new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+              {new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}
             </span>
           </div>
         </div>
@@ -240,14 +240,14 @@ export default function TimeClock() {
                       </p>
                       <div className="h-[1px] flex-1 mx-4 bg-white/5 group-hover:bg-white/10 transition-all" />
                       <p className="text-[10px] font-bold text-zinc-500 uppercase">
-                        {new Date(clock.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(clock.timestamp).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}
                       </p>
                     </div>
                     <div className="flex items-center justify-between">
                       <p className="text-[9px] font-bold text-zinc-600 uppercase tracking-widest">
-                        {new Date(clock.timestamp).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' })}
+                        {new Date(clock.timestamp).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: 'long' })}
                       </p>
-                      <div className="px-2 py-0.5 rounded-full bg-white/5 border border-white/5 text-[8px] font-black text-zinc-500 uppercase italic">Verificado</div>
+                      <div className="px-2 py-0.5 rounded-full bg-white/5 border border-white/5 text-[8px] font-black text-zinc-500 uppercase italic">Registro</div>
                     </div>
                   </div>
                 );
