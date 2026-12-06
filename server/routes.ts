@@ -3772,7 +3772,7 @@ export async function registerRoutes(
     res.json({ message: "Digital vinculada com sucesso" });
   });
 
-  app.get("/api/tickets/:number", async (req, res) => {
+  app.get("/api/tickets/:number", isAuthenticated, async (req, res) => {
     const ticket = await storage.getTicketByNumber(Number(req.params.number));
     if (!ticket) return res.status(404).json({ message: "Comanda não encontrada" });
     res.json(ticket);
