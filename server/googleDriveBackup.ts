@@ -1,7 +1,7 @@
 import fs from "fs";
 import { createHash } from "node:crypto";
 import path from "path";
-import { localSqlite, tryAcquireMaintenanceLock, releaseMaintenanceLock, isMaintenanceLocked } from "./db";
+import { localSqlite, lastRestoredDriveCheckpointAt, tryAcquireMaintenanceLock, releaseMaintenanceLock, isMaintenanceLocked } from "./db";
 
 const DEFAULT_BACKUP_DIR = "G:\\Meu Drive\\Aura System - Backups\\Banco de Dados\\sqlite";
 const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform === "win32" ? DEFAULT_BACKUP_DIR : "");
@@ -340,8 +340,26 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
 export function startGoogleDriveBackupScheduler() {
   if (timer || process.env.VERCEL) return;
 
-  running = true;
-  void backupSqliteToGoogleDrive().finally(() => { running = false; });
+  // A restart restores the canonical Drive checkpoint before this scheduler starts.
+  // Re-exporting the same 50+ MiB database immediately on every boot caused avoidable
+  // memory spikes during Render rolling deployments. Reuse a fresh restored checkpoint
+  // and only export immediately when no checkpoint exists or it is older than the
+  // normal backup interval.
+  const restoredCheckpointAt = lastRestoredDriveCheckpointAt;
+  const restoredCheckpointAge = restoredCheckpointAt == null
+    ? Number.POSITIVE_INFINITY
+    : Math.max(0, Date.now() - restoredCheckpointAt);
+  if (restoredCheckpointAt != null) {
+    lastSuccessfulBackupAt = restoredCheckpointAt;
+  }
+  if (restoredCheckpointAge >= BACKUP_INTERVAL_MS) {
+    running = true;
+    void backupSqliteToGoogleDrive().finally(() => { running = false; });
+  } else {
+    console.log(
+      `[GOOGLE DRIVE BACKUP] Checkpoint restaurado há ${Math.round(restoredCheckpointAge / 1000)}s; exportação imediata dispensada.`
+    );
+  }
 
   timer = setInterval(() => {
     if (running || isMaintenanceLocked()) return;
