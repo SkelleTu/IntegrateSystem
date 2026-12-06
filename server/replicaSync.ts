@@ -9,7 +9,7 @@ const supabaseKey =
   "";
 const supabaseUrl = (process.env.SUPABASE_URL?.trim() || "https://" + supabaseProject + ".supabase.co").replace(/\/$/, "");
 const intervalMs = Math.max(15000, Number(process.env.AURA_REPLICA_SYNC_INTERVAL_MS || 600000));
-const BATCH_SIZE = 500;
+const BATCH_SIZE = 50;
 let running = false;
 let lastSnapshotAt: number | null = null;
 let lastSupabaseSuccessAt: number | null = null;

@@ -15,7 +15,7 @@ const localDevelopmentFile = process.env.VERCEL ? "/tmp/sqlite.db" : path.join(p
 export let lastRestoredDriveCheckpointAt: number | null = null;
 export let lastRestoredDriveFileName: string | null = null;
 
-async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
+async function loadCanonicalSqliteFromGoogleDrive(): Promise<any | null> {
   const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
   const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
@@ -75,19 +75,23 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
       if (bytes.byteLength < 100 || bytes.subarray(0, 16).toString("binary") !== "SQLite format 3\u0000") {
         throw new Error("assinatura SQLite inválida");
       }
-      const probe = new SQL.Database(bytes);
+      const restoredDatabase = new SQL.Database(bytes);
       try {
-        const integrity = probe.exec("PRAGMA quick_check");
+        const integrity = restoredDatabase.exec("PRAGMA quick_check");
         const check = String(integrity[0]?.values?.[0]?.[0] || "");
         if (check !== "ok") throw new Error("quick_check: " + check);
-      } finally {
-        probe.close();
+      } catch (error) {
+        restoredDatabase.close();
+        throw error;
       }
       const restoredAt = candidate.modifiedTime ? new Date(candidate.modifiedTime).getTime() : Date.now();
       lastRestoredDriveCheckpointAt = Number.isFinite(restoredAt) ? restoredAt : Date.now();
       lastRestoredDriveFileName = candidate.name;
       console.log("[DB RESTORE] SQLite íntegro carregado do Google Drive:", candidate.name, bytes.byteLength, "bytes; modifiedTime:", candidate.modifiedTime || "indisponível");
-      return bytes;
+      // Reuse the already-validated in-memory database. Re-importing the same
+      // 50+ MiB file creates a second WASM allocation and can exceed Render's
+      // 512 MiB memory limit during startup.
+      return restoredDatabase;
     } catch (error: any) {
       failures.push(candidate.name + ": " + (error?.message || String(error)));
       console.error("[DB RESTORE] Arquivo ignorado por falha de validação:", candidate.name, error?.message || error);
@@ -96,25 +100,32 @@ async function loadCanonicalSqliteFromGoogleDrive(): Promise<Buffer | null> {
   throw new Error("[DB FATAL] Nenhum backup SQLite íntegro pôde ser restaurado do Google Drive. " + failures.join(" | "));
 }
 
+let initialSqliteDatabase: any = null;
 let initialSqliteBytes: Buffer | null = null;
 if (isProductionRuntime) {
-  initialSqliteBytes = await loadCanonicalSqliteFromGoogleDrive();
+  initialSqliteDatabase = await loadCanonicalSqliteFromGoogleDrive();
 } else if (fs.existsSync(localDevelopmentFile) && fs.statSync(localDevelopmentFile).size > 0) {
   initialSqliteBytes = fs.readFileSync(localDevelopmentFile);
 } else {
-  initialSqliteBytes = await loadCanonicalSqliteFromGoogleDrive();
+  initialSqliteDatabase = await loadCanonicalSqliteFromGoogleDrive();
 }
 
 const SQL = await initSqlJs();
 let sqlJsDb: any;
 try {
-  sqlJsDb = initialSqliteBytes ? new SQL.Database(initialSqliteBytes) : new SQL.Database();
+  // Production Drive restore already returns a quick_check-validated database.
+  // Keep one sql.js instance instead of importing the 50+ MiB Buffer twice.
+  sqlJsDb = initialSqliteDatabase || (initialSqliteBytes ? new SQL.Database(initialSqliteBytes) : new SQL.Database());
   if (initialSqliteBytes) {
     const integrity = sqlJsDb.exec("PRAGMA quick_check");
     const result = String(integrity[0]?.values?.[0]?.[0] || "");
     if (result !== "ok") throw new Error("SQLite quick_check: " + result);
   }
+  initialSqliteBytes = null;
+  initialSqliteDatabase = null;
 } catch (error) {
+  initialSqliteBytes = null;
+  initialSqliteDatabase?.close?.();
   throw new Error("[DB FATAL] Não foi possível abrir/validar o SQLite canônico: " + (error as Error).message);
 }
 
