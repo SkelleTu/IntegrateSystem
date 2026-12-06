@@ -6,8 +6,8 @@ import { localSqlite, tryAcquireMaintenanceLock, releaseMaintenanceLock, isMaint
 const DEFAULT_BACKUP_DIR = "G:\\Meu Drive\\Aura System - Backups\\Banco de Dados\\sqlite";
 const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform === "win32" ? DEFAULT_BACKUP_DIR : "");
 const BACKUP_FILENAME = "sqlite-backup.db";
-const RETRY_UNAVAILABLE_MS = 15 * 1000;
-const BACKUP_INTERVAL_MS = 60 * 1000;
+const RETRY_UNAVAILABLE_MS = 60 * 1000;
+const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 const DAILY_ARCHIVE_LIMIT = 30;
 
 const driveConfig = {
