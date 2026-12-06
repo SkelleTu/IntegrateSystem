@@ -2166,12 +2166,12 @@ export async function registerRoutes(
 
   // Fiscal Routes
   app.get("/api/download/app", (req, res) => {
-    const filePath = path.join(process.cwd(), "public/attached_assets/dist_windows/AuraSystem.exe");
+    const filePath = path.join(process.cwd(), "attached_assets/dist_windows/AuraPrinter.exe");
     if (!fs.existsSync(filePath)) {
       console.error("Arquivo não encontrado em:", filePath);
-      return res.status(404).json({ message: "Arquivo de download não encontrado" });
+      return res.status(404).json({ message: "Aplicativo Aura Desktop não encontrado" });
     }
-    res.download(filePath, "AuraSystem.exe");
+    res.download(filePath, "AuraPrinter.exe");
   });
 
   app.get("/api/windows/stream", isAuthenticated, (req, res) => {

@@ -139,7 +139,7 @@ export default function LabelSystem() {
               size="lg"
               className="bg-primary hover:bg-white text-white font-black uppercase px-8 py-6 text-lg rounded-2xl shadow-[0_0_20px_rgba(0,229,255,0.4)] hover:scale-105 transition-all"
               style={{ color: 'white' }}
-              onClick={() => window.open("/attached_assets/dist_windows/AuraPrinter.exe", "_blank")}
+              onClick={() => window.open("/api/download/app", "_blank")}
             >
               <span className="hover:text-black">BAIXAR AGORA</span>
             </Button>
@@ -280,7 +280,7 @@ export default function LabelSystem() {
           <Button 
             variant="ghost" 
             className="h-12 px-6 border border-primary/30 text-primary hover:bg-primary/10 font-black uppercase italic tracking-widest text-sm shadow-[0_0_15px_rgba(0,229,255,0.1)] transition-all group overflow-hidden relative"
-            onClick={() => window.open('/attached_assets/dist_windows/AuraPrinter.exe', '_blank')}
+            onClick={() => window.open('/api/download/app', '_blank')}
           >
             <div className="absolute inset-0 bg-gradient-to-r from-transparent via-primary/10 to-transparent translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-700" />
             <Download className="w-4 h-4 mr-2 group-hover:animate-bounce" />
