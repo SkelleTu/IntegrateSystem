@@ -40,7 +40,10 @@ type ReplicaTable = {
 
 function getSnapshotPlan(): ReplicaTable[] {
   const tables = localSqlite.exec(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> 'aura_replica_outbox' ORDER BY name"
+    // Runtime telemetry is already dual-written to the dedicated runtime_events
+    // table in Neon. Replicating its 100k+ historical rows as business data
+    // needlessly holds the maintenance lock and delays durable Drive checkpoints.
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('aura_replica_outbox','runtime_events') ORDER BY name"
   );
   const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
   const plan: ReplicaTable[] = [];
