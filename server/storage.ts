@@ -1461,19 +1461,35 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAdminMonitoringData(): Promise<{ sessions: (UserSession & { username: string })[], enterprises: Enterprise[] }> {
-    const sessionsList = await (db as any).select({
-      id: userSessions.id,
-      userId: userSessions.userId,
-      type: userSessions.type,
-      ipAddress: userSessions.ipAddress,
-      userAgent: userSessions.userAgent,
-      createdAt: userSessions.createdAt,
-      username: users.username,
-    })
-    .from(userSessions)
-    .innerJoin(users, eq(userSessions.userId, users.id))
-    .orderBy(desc(userSessions.createdAt))
-    .limit(50) as (UserSession & { username: string })[];
+    // The canonical SQLite file stores this legacy timestamp column as ISO text.
+    // The PostgreSQL Drizzle timestamp decoder treats it as an incompatible value
+    // and returned null; read the SQLite source directly and normalize it explicitly.
+    const result = localSqlite.exec(`
+      SELECT us.id, us.user_id, us.type, us.ip_address, us.user_agent, us.created_at, u.username
+      FROM user_sessions AS us
+      INNER JOIN users AS u ON u.id = us.user_id
+      ORDER BY datetime(us.created_at) DESC, us.id DESC
+      LIMIT 50
+    `);
+    const sessionsList = (result[0]?.values || []).map((row: any[]) => {
+      const rawCreatedAt = row[5];
+      const createdAt = rawCreatedAt instanceof Date
+        ? rawCreatedAt
+        : typeof rawCreatedAt === "number"
+          ? new Date(rawCreatedAt < 1_000_000_000_000 ? rawCreatedAt * 1000 : rawCreatedAt)
+          : rawCreatedAt != null && String(rawCreatedAt).trim()
+            ? new Date(String(rawCreatedAt))
+            : null;
+      return {
+        id: Number(row[0]),
+        userId: Number(row[1]),
+        type: String(row[2] || ""),
+        ipAddress: row[3] == null ? null : String(row[3]),
+        userAgent: row[4] == null ? null : String(row[4]),
+        createdAt: createdAt && Number.isFinite(createdAt.getTime()) ? createdAt : null,
+        username: String(row[6] || ""),
+      };
+    }) as unknown as (UserSession & { username: string })[];
 
     const enterprisesList = await db.select().from(enterprises);
 
