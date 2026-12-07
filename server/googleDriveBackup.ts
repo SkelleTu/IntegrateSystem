@@ -126,8 +126,8 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
   const matches = files.filter(f => archiveDateKey(f.name) === key);
   const target = matches.find(f => f.name === name) || matches[0];
 
-  // Daily archives are immutable checkpoints: upload only the first valid
-  // checkpoint for the São Paulo calendar day. The rolling canonical backup
+  // Daily archives are immutable checkpoints: upload only the first checkpoint
+  // for the São Paulo calendar day. The rolling canonical backup
   // remains the frequently refreshed recovery point. Re-uploading this second
   // full SQLite file every five minutes doubled Drive bandwidth without
   // providing a distinct daily restore point.
@@ -141,8 +141,8 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
 
   const metadata = JSON.stringify({ name, parents: [driveConfig.folderId], mimeType: "application/x-sqlite3" });
   const boundary = "aura_daily_" + Date.now().toString(36);
-  const prefix = Buffer.from("--" + boundary + "\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n" + metadata + "\\r\\n--" + boundary + "\\r\\nContent-Type: application/x-sqlite3\\r\\n\\r\\n");
-  const suffix = Buffer.from("\\r\\n--" + boundary + "--\\r\\n");
+  const prefix = Buffer.from("--" + boundary + "\r\\nContent-Type: application/json; charset=UTF-8\r\\n\r\\n" + metadata + "\r\\n--" + boundary + "\r\\nContent-Type: application/x-sqlite3\r\\n\r\\n");
+  const suffix = Buffer.from("\r\\n--" + boundary + "--\r\\n");
   const body = Buffer.concat([prefix, buffer, suffix]);
   const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime", {
     method: "POST",
