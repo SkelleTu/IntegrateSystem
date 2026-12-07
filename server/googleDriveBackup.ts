@@ -141,8 +141,8 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
 
   const metadata = JSON.stringify({ name, parents: [driveConfig.folderId], mimeType: "application/x-sqlite3" });
   const boundary = "aura_daily_" + Date.now().toString(36);
-  const prefix = Buffer.from("--" + boundary + "\r\\nContent-Type: application/json; charset=UTF-8\r\\n\r\\n" + metadata + "\r\\n--" + boundary + "\r\\nContent-Type: application/x-sqlite3\r\\n\r\\n");
-  const suffix = Buffer.from("\r\\n--" + boundary + "--\r\\n");
+  const prefix = Buffer.from("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: application/x-sqlite3\r\n\r\n");
+  const suffix = Buffer.from("\r\n--" + boundary + "--\r\n");
   const body = Buffer.concat([prefix, buffer, suffix]);
   const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime", {
     method: "POST",
