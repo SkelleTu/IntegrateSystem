@@ -8,7 +8,7 @@ const BACKUP_DIR = process.env.AURA_GOOGLE_DRIVE_BACKUP_DIR || (process.platform
 const BACKUP_FILENAME = "sqlite-backup.db";
 const RETRY_UNAVAILABLE_MS = 60 * 1000;
 const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
-const DAILY_ARCHIVE_LIMIT = 30;
+const DAILY_ARCHIVE_LIMIT = 31;
 
 const driveConfig = {
   clientId: process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || "",
@@ -125,24 +125,33 @@ async function saveDailyArchive(buffer: Buffer, token: string, key: string) {
   const files = await listDailyArchives(token);
   const matches = files.filter(f => archiveDateKey(f.name) === key);
   const target = matches.find(f => f.name === name) || matches[0];
-  let result:any;
-  if(target) {
+
+  // Daily archives are immutable checkpoints: upload only the first checkpoint
+  // for the São Paulo calendar day. The rolling canonical backup
+  // remains the frequently refreshed recovery point. Re-uploading this second
+  // full SQLite file every five minutes doubled Drive bandwidth without
+  // providing a distinct daily restore point.
+  if (target) {
     if (target.name !== name) await renameDriveFile(target.id, name, token);
-    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files/"+encodeURIComponent(target.id)+"?uploadType=media&fields=id,name,size,modifiedTime",{method:"PATCH",headers:{Authorization:"Bearer "+token,"Content-Type":"application/x-sqlite3","Content-Length":String(buffer.byteLength)},body: buffer as unknown as BodyInit });
-    if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
-    result=await r.json();
-    for(const duplicate of matches.filter(f => f.id !== target.id)) await driveRequest("/files/"+encodeURIComponent(duplicate.id),{method:"DELETE"},token);
-  } else {
-    const metadata=JSON.stringify({name,parents:[driveConfig.folderId],mimeType:"application/x-sqlite3"});
-    const boundary="aura_daily_"+Date.now().toString(36);
-    const prefix=Buffer.from("--"+boundary+"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"+metadata+"\r\n--"+boundary+"\r\nContent-Type: application/x-sqlite3\r\n\r\n");
-    const suffix=Buffer.from("\r\n--"+boundary+"--\r\n");
-    const body=Buffer.concat([prefix,buffer,suffix]);
-    const r=await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"multipart/related; boundary="+boundary,"Content-Length":String(body.byteLength)},body});
-    if(!r.ok) throw new Error("Google Drive archive HTTP "+r.status+": "+(await r.text()).slice(0,400));
-    result=await r.json();
+    for (const duplicate of matches.filter(f => f.id !== target.id)) {
+      await driveRequest("/files/" + encodeURIComponent(duplicate.id), { method: "DELETE" }, token);
+    }
+    return { ...target, name, archived: false };
   }
-  return result as {id:string;name:string;size?:string;modifiedTime?:string};
+
+  const metadata = JSON.stringify({ name, parents: [driveConfig.folderId], mimeType: "application/x-sqlite3" });
+  const boundary = "aura_daily_" + Date.now().toString(36);
+  const prefix = Buffer.from("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadata + "\r\n--" + boundary + "\r\nContent-Type: application/x-sqlite3\r\n\r\n");
+  const suffix = Buffer.from("\r\n--" + boundary + "--\r\n");
+  const body = Buffer.concat([prefix, buffer, suffix]);
+  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,modifiedTime", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary, "Content-Length": String(body.byteLength) },
+    body,
+  });
+  if (!response.ok) throw new Error("Google Drive archive HTTP " + response.status + ": " + (await response.text()).slice(0, 400));
+  const result = await response.json() as { id: string; name: string; size?: string; modifiedTime?: string };
+  return { ...result, archived: true };
 }
 async function enforceDailyRetention(token: string) {
   const files = await listDailyArchives(token);
@@ -306,11 +315,16 @@ export async function backupSqliteToGoogleDrive(): Promise<string | null> {
     const today = dateKeySP();
     const daily = await saveDailyArchive(exported, token, today);
     if (!daily?.id || Number(daily.size || exported.byteLength) <= 0) throw new Error("Google Drive não confirmou o arquivo diário SQLite.");
-    await verifyUploadedSqlite(daily.id, exported, token, "Arquivo diário " + daily.name);
+    if (daily.archived) {
+      await verifyUploadedSqlite(daily.id, exported, token, "Arquivo diário " + daily.name);
+      lastDailyArchiveAt = Date.now();
+      console.log("[GOOGLE DRIVE ARCHIVE] Primeiro checkpoint diário " + daily.name + " criado e validado.");
+    } else {
+      lastDailyArchiveAt = daily.modifiedTime ? Date.parse(daily.modifiedTime) : lastDailyArchiveAt;
+      console.log("[GOOGLE DRIVE ARCHIVE] Checkpoint diário " + daily.name + " já existe; upload integral dispensado.");
+    }
     await enforceDailyRetention(token);
     lastDailyArchiveDate = today;
-    lastDailyArchiveAt = Date.now();
-    console.log("[GOOGLE DRIVE ARCHIVE] Arquivo diário " + daily.name + " atualizado.");
 
     const metadata = await driveRequest(
       `/files/${encodeURIComponent(uploaded.id)}?fields=id,name,size,modifiedTime,parents`,
